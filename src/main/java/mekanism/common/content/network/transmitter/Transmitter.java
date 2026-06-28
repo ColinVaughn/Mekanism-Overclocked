@@ -261,7 +261,13 @@ public abstract class Transmitter<ACCEPTOR, NETWORK extends DynamicNetwork<ACCEP
     }
 
     public boolean supportsTransmissionType(Transmitter<?, ?, ?> transmitter) {
-        return transmitter.getSupportedTransmissionTypes().stream().anyMatch(supportedTransmissionTypes::contains);
+        //Avoid allocating a Stream + lambda capture here as this runs per-neighbor during every connection refresh
+        for (TransmissionType type : transmitter.getSupportedTransmissionTypes()) {
+            if (supportedTransmissionTypes.contains(type)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public boolean supportsTransmissionType(TileEntityTransmitter transmitter) {

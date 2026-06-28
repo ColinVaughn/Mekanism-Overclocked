@@ -34,6 +34,9 @@ public class EnergyNetwork extends DynamicBufferedNetwork<IStrictEnergyHandler, 
     private final List<IEnergyContainer> energyContainers;
     public final VariableCapacityEnergyContainer energyContainer;
     private long prevTransferAmount = 0L;
+    //Reused across ticks to avoid allocating a new Target (and its backing lists) every tick we emit
+    @Nullable
+    private EnergyAcceptorTarget reusableTarget;
 
     public EnergyNetwork(UUID networkID) {
         super(networkID);
@@ -108,18 +111,20 @@ public class EnergyNetwork extends DynamicBufferedNetwork<IStrictEnergyHandler, 
 
     private long tickEmit(long energyToSend) {
         Collection<Map<Direction, IStrictEnergyHandler>> acceptorValues = acceptorCache.getAcceptorValues();
-        EnergyAcceptorTarget target = null;
+        EnergyAcceptorTarget target = reusableTarget;
+        if (target == null) {
+            target = reusableTarget = new EnergyAcceptorTarget(acceptorValues.size() * 2);
+        } else {
+            target.reset();
+        }
         for (Map<Direction, IStrictEnergyHandler> acceptors : acceptorValues) {
             for (IStrictEnergyHandler acceptor : acceptors.values()) {
                 if (acceptor.insertEnergy(energyToSend, Action.SIMULATE) < energyToSend) {
-                    if (target == null) {
-                        //Lazily initialize the target, which allows us to also skip attempting to start emitting
-                        target = new EnergyAcceptorTarget(acceptorValues.size() * 2);
-                    }
                     target.addHandler(acceptor);
                 }
             }
         }
+        //EmitUtils short-circuits when the target has no handlers
         return EmitUtils.sendToAcceptors(target, energyToSend, ENERGY);
     }
 

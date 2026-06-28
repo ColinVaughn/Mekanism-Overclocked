@@ -4,8 +4,10 @@ import com.google.common.collect.HashBasedTable;
 import com.google.common.collect.Table;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Set;
 import mekanism.api.Chunk3D;
 import mekanism.api.annotations.NothingNullByDefault;
 import mekanism.api.chemical.ChemicalStack;
@@ -72,7 +74,9 @@ public final class RadiationManager implements IRadiationManager {
     }
 
     private static final RandomSource RAND = RandomSource.create();
+    private static final Set<ResourceKey<Level>> dirtyRadiationDimensions = new HashSet<>();
     private static boolean shouldDecayThisTick = false;
+    private static boolean allRadiationDimensionsDirty = false;
 
     static final double BASELINE = 0.000_000_100; // 100 nSv/h
     static final double MIN_MAGNITUDE = 0.000_010; // 10 uSv/h
@@ -94,6 +98,15 @@ public final class RadiationManager implements IRadiationManager {
 
     private static RadiationLevelData getOrCreateData(Level level) {
         return level.getData(MekanismAttachmentTypes.RADIATION_LEVEL_DATA);
+    }
+
+    private static void markRadiationDirty(Level level) {
+        dirtyRadiationDimensions.add(level.dimension());
+    }
+
+    private static void markAllRadiationDirty() {
+        allRadiationDimensionsDirty = true;
+        dirtyRadiationDimensions.clear();
     }
 
     @Override
@@ -175,7 +188,7 @@ public final class RadiationManager implements IRadiationManager {
             return;
         }
         if (radiationLevelData.removeRadiationSources(chunkX, chunkZ)) {
-            PlayerExposure.updateClientRadiationForAll(level.dimension());
+            markRadiationDirty(level);
         }
     }
 
@@ -186,7 +199,7 @@ public final class RadiationManager implements IRadiationManager {
             return;
         }
         if (radiationLevelData.removeRadiationSource(pos)) {
-            PlayerExposure.updateClientRadiationForAll(level.dimension());
+            markRadiationDirty(level);
         }
     }
 
@@ -207,6 +220,11 @@ public final class RadiationManager implements IRadiationManager {
         return radiationLevelData.getRadiationLevelAndMaxMagnitude(entity.blockPosition());
     }
 
+    boolean hasRadiationSources(Level level) {
+        RadiationLevelData radiationLevelData = getData(level);
+        return radiationLevelData != null && !radiationLevelData.isEmpty();
+    }
+
     @Override
     public void radiate(Level level, BlockPos pos, double magnitude) {
         if (!isGlobalRadiationEnabled()) {
@@ -214,8 +232,7 @@ public final class RadiationManager implements IRadiationManager {
         }
         getOrCreateData(level).radiate(pos, magnitude);
 
-        //Update radiation levels immediately
-        PlayerExposure.updateClientRadiationForAll(level.dimension());
+        markRadiationDirty(level);
     }
 
     @Override
@@ -279,7 +296,7 @@ public final class RadiationManager implements IRadiationManager {
             radiationLevelData.clearAll();
         }
         if (hadEntries) {
-            PlayerExposure.updateClientRadiationForAll();
+            markAllRadiationDirty();
         }
     }
 
@@ -291,6 +308,25 @@ public final class RadiationManager implements IRadiationManager {
                               RAND.nextInt(SharedConstants.TICKS_PER_SECOND) == 0;
     }
 
+    @SubscribeEvent
+    public void onTickPost(ServerTickEvent.Post event) {
+        if (!isGlobalRadiationEnabled()) {
+            allRadiationDimensionsDirty = false;
+            dirtyRadiationDimensions.clear();
+            return;
+        }
+        if (allRadiationDimensionsDirty) {
+            allRadiationDimensionsDirty = false;
+            dirtyRadiationDimensions.clear();
+            PlayerExposure.updateClientRadiationForAll();
+        } else if (!dirtyRadiationDimensions.isEmpty()) {
+            for (ResourceKey<Level> dimension : dirtyRadiationDimensions) {
+                PlayerExposure.updateClientRadiationForAll(dimension);
+            }
+            dirtyRadiationDimensions.clear();
+        }
+    }
+
     public void tickServerWorld(ServerLevel world) {
         if (!shouldDecayThisTick) {
             return;
@@ -300,7 +336,6 @@ public final class RadiationManager implements IRadiationManager {
             return;
         }
         radiationLevelData.decay();
-        //Update radiation levels for any players where it has changed
-        PlayerExposure.updateClientRadiationForAll(world.dimension());
+        markRadiationDirty(world);
     }
 }

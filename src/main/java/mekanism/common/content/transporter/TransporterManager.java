@@ -185,12 +185,23 @@ public class TransporterManager {
      * @param handler                 The item handler the target has
      * @param request                 Transit request
      * @param additionalFlowingStacks Any additional stacks to treat as flowing and in transit for simulation uses.
+     * @param cache                   Reusable holder so the base inventory snapshot can be shared across multiple sides of the same handler instance.
      *
      * @return {@link TransitResponse} of expected items to use
      */
     public static TransitResponse getPredictedInsert(GlobalPos position, Direction side, IItemHandler handler, TransitRequest request,
-          Map<GlobalPos, Set<TransporterStack>> additionalFlowingStacks) {
-        InventoryInfo inventoryInfo = new InventoryInfo(handler);
+          Map<GlobalPos, Set<TransporterStack>> additionalFlowingStacks, CachedInventory cache) {
+        InventoryInfo base;
+        if (cache.handler == handler && cache.base != null) {
+            //Reuse the snapshot captured for a previous side of this same handler instance instead of rescanning slots
+            base = cache.base;
+        } else {
+            base = new InventoryInfo(handler);
+            cache.handler = handler;
+            cache.base = base;
+        }
+        //Clone the shared base so this side's simulation can mutate freely without corrupting the snapshot
+        InventoryInfo inventoryInfo = new InventoryInfo(base);
         //Before we see if this item can fit in the destination, we must first check the stacks that are
         // en-route. Note that we also have to simulate the current inventory after each stack; we'll keep
         // track of the initial size of the inventory and then simulate each in-flight addition. If any
@@ -281,6 +292,16 @@ public class TransporterManager {
     }
 
     /**
+     * Reusable holder allowing {@link #getPredictedInsert(GlobalPos, Direction, IItemHandler, TransitRequest, Map, CachedInventory)} to share one base inventory snapshot
+     * across multiple sides of the same {@link IItemHandler} within a single acceptor pass.
+     */
+    public static final class CachedInventory {
+
+        private IItemHandler handler;
+        private InventoryInfo base;
+    }
+
+    /**
      * Information about the inventory, keeps track of the size of a stack a slot will have, and a cache of what {@link IItemHandler#getStackInSlot(int)} returns (as it
      * has to call it anyway to get the stack size). This cache allows potentially expensive {@link IItemHandler#getStackInSlot(int)} implementations to only have to be
      * called once instead of potentially many times as well as allowing for lazily caching slot limits.
@@ -306,6 +327,15 @@ public class TransporterManager {
                 inventory[i] = stack;
                 actualStackSizes[i] = stackSizes[i] = stack.getCount();
             }
+        }
+
+        private InventoryInfo(InventoryInfo base) {
+            //Clone of a base snapshot, skipping the per-slot getStackInSlot scan so repeated sides of one shared handler only read the handler once
+            slots = base.slots;
+            inventory = base.inventory.clone();
+            stackSizes = base.stackSizes.clone();
+            actualStackSizes = base.actualStackSizes.clone();
+            slotLimits = base.slotLimits.clone();
         }
 
         public int getSlotLimit(IItemHandler handler, int slot) {

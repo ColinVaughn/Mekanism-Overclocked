@@ -80,6 +80,8 @@ public class TransporterStack {
     @Nullable
     private Path pathType;
     private LongList pathToTarget = new LongArrayList();
+    private long cachedPathIndexPos = Long.MAX_VALUE;
+    private int cachedPathIndex = -1;
 
     public static TransporterStack readFromNBT(HolderLookup.Provider provider, CompoundTag nbtTags) {
         TransporterStack stack = new TransporterStack();
@@ -182,6 +184,8 @@ public class TransporterStack {
         }
         pathToTarget = path;
         pathType = type;
+        cachedPathIndexPos = Long.MAX_VALUE;
+        cachedPathIndex = -1;
         if (updateFlowing && pathType.hasTarget()) {
             //Only update the actual flowing stacks if we want to modify more than our current stack
             TransporterManager.add(world, this);
@@ -269,12 +273,20 @@ public class TransporterStack {
         return this;
     }
 
+    public int getPathIndex(long pos) {
+        if (cachedPathIndexPos != pos) {
+            cachedPathIndex = pathToTarget.indexOf(pos);
+            cachedPathIndexPos = pos;
+        }
+        return cachedPathIndex;
+    }
+
     public long getNext(LogisticalTransporterBase transporter) {
         return transporter.isRemote() ? clientNext : getNext(transporter.getWorldPositionLong());
     }
 
     private long getNext(long pos) {
-        int index = pathToTarget.indexOf(pos) - 1;
+        int index = getPathIndex(pos) - 1;
         if (index < 0) {
             return Long.MAX_VALUE;
         }
@@ -286,7 +298,7 @@ public class TransporterStack {
     }
 
     private long getPrev(long pos) {
-        int index = pathToTarget.indexOf(pos) + 1;
+        int index = getPathIndex(pos) + 1;
         if (index < pathToTarget.size()) {
             return pathToTarget.getLong(index);
         }

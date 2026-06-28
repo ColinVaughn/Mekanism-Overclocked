@@ -2,7 +2,6 @@ package mekanism.common.content.transporter;
 
 import it.unimi.dsi.fastutil.longs.LongList;
 import it.unimi.dsi.fastutil.objects.Object2ObjectOpenHashMap;
-import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -28,8 +27,8 @@ public class PathfinderCache {
 
     public static CachedPath addCachedPath(LogisticalTransporterBase start, BlockPos destination, Pathfinder pathfinder) {
         CachedPath cachedPath = new CachedPath(pathfinder.getPath(), pathfinder.getFinalScore());
-        PathData data = new PathData(start.getBlockPos(), destination, pathfinder.getSide());
-        cachedPaths.computeIfAbsent(start.getTransmitterNetwork().getUUID(), uuid -> new HashMap<>()).put(data, cachedPath);
+        PathData data = new PathData(start.getWorldPositionLong(), destination.asLong(), pathfinder.getSide());
+        cachedPaths.computeIfAbsent(start.getTransmitterNetwork().getUUID(), uuid -> new Object2ObjectOpenHashMap<>()).put(data, cachedPath);
         return cachedPath;
     }
 
@@ -39,9 +38,10 @@ public class PathfinderCache {
         UUID uuid = start.getTransmitterNetwork().getUUID();
         Map<PathData, CachedPath> pathMap = cachedPaths.get(uuid);
         if (pathMap != null) {
-            BlockPos startPos = start.getBlockPos();
+            long startPos = start.getWorldPositionLong();
+            long endPos = end.asLong();
             for (Direction side : sides) {
-                CachedPath test = pathMap.get(new PathData(startPos, end, side));
+                CachedPath test = pathMap.get(new PathData(startPos, endPos, side));
                 if (test != null) {
                     if (ret == null || test.cost() < ret.cost()) {
                         ret = test;
@@ -52,17 +52,6 @@ public class PathfinderCache {
         return ret;
     }
 
-    @Nullable
-    public static CachedPath getSingleCache(LogisticalTransporterBase start, BlockPos end, Direction side) {
-        UUID uuid = start.getTransmitterNetwork().getUUID();
-        Map<PathData, CachedPath> pathMap = cachedPaths.get(uuid);
-        if (pathMap != null) {
-            BlockPos startPos = start.getBlockPos();
-            return pathMap.get(new PathData(startPos, end, side));
-        }
-        return null;
-    }
-
     public static void reset() {
         cachedPaths.clear();
     }
@@ -70,6 +59,6 @@ public class PathfinderCache {
     public record CachedPath(LongList path, double cost) {
     }
 
-    private record PathData(BlockPos startTransporter, BlockPos end, Direction endSide) {
+    private record PathData(long startTransporter, long end, Direction endSide) {
     }
 }

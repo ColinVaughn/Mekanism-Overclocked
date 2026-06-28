@@ -15,6 +15,7 @@ import java.util.Collections;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
+import java.util.PriorityQueue;
 import java.util.Set;
 import mekanism.api.text.EnumColor;
 import mekanism.common.content.network.InventoryNetwork;
@@ -52,7 +53,7 @@ public final class TransporterPathfinder {
             return Collections.emptyList();
         }
         Long2ObjectMap<ChunkAccess> chunkMap = new Long2ObjectOpenHashMap<>();
-        List<AcceptorData> acceptors = network.calculateAcceptors(request, stack, chunkMap, additionalFlowingStacks, start);
+        List<AcceptorData> acceptors = network.calculateAcceptors(request, stack, chunkMap, additionalFlowingStacks);
         List<Destination> paths = new ArrayList<>();
         for (AcceptorData data : acceptors) {
             Destination path = getPath(network, data, start, stack, min, chunkMap);
@@ -62,6 +63,25 @@ public final class TransporterPathfinder {
         }
         Collections.sort(paths);
         return paths;
+    }
+
+    @Nullable
+    private static Destination getBestPath(LogisticalTransporterBase start, TransporterStack stack, TransitRequest request, int min,
+          Map<GlobalPos, Set<TransporterStack>> additionalFlowingStacks) {
+        InventoryNetwork network = start.getTransmitterNetwork();
+        if (network == null) {
+            return null;
+        }
+        Long2ObjectMap<ChunkAccess> chunkMap = new Long2ObjectOpenHashMap<>();
+        List<AcceptorData> acceptors = network.calculateAcceptors(request, stack, chunkMap, additionalFlowingStacks);
+        Destination bestPath = null;
+        for (AcceptorData data : acceptors) {
+            Destination path = getPath(network, data, start, stack, min, chunkMap);
+            if (path != null && (bestPath == null || path.compareTo(bestPath) < 0)) {
+                bestPath = path;
+            }
+        }
+        return bestPath;
     }
 
     public static boolean checkPath(InventoryNetwork network, LongList path, TransporterStack stack) {
@@ -106,11 +126,7 @@ public final class TransporterPathfinder {
     @Nullable
     public static Destination getNewBasePath(LogisticalTransporterBase start, TransporterStack stack, TransitRequest request, int min,
           Map<GlobalPos, Set<TransporterStack>> additionalFlowingStacks) {
-        List<Destination> paths = getPaths(start, stack, request, min, additionalFlowingStacks);
-        if (paths.isEmpty()) {
-            return null;
-        }
-        return paths.getFirst();
+        return getBestPath(start, stack, request, min, additionalFlowingStacks);
     }
 
     @Nullable
@@ -363,6 +379,7 @@ public final class TransporterPathfinder {
     public static class Pathfinder {
 
         private final LongSet openSet = new LongOpenHashSet();
+        private final PriorityQueue<PathNode> openQueue = new PriorityQueue<>();
         private final LongSet closedSet = new LongOpenHashSet();
         private final Long2LongMap navMap = new Long2LongOpenHashMap();
         private final Long2DoubleOpenHashMap gScore = new Long2DoubleOpenHashMap();
@@ -391,11 +408,13 @@ public final class TransporterPathfinder {
         }
 
         public boolean find(Long2ObjectMap<ChunkAccess> chunkMap) {
-            openSet.add(start.asLong());
-            gScore.put(start.asLong(), 0D);
+            long startLong = start.asLong();
+            openSet.add(startLong);
+            gScore.put(startLong, 0D);
             //Note: This is gScore + estimate, but given our gScore starts at zero we just skip getting it back out
             double totalDistance = WorldUtils.distanceBetween(start, finalNode);
-            fScore.put(start.asLong(), totalDistance);
+            fScore.put(startLong, totalDistance);
+            openQueue.add(new PathNode(startLong, totalDistance));
             boolean hasValidDirection = false;
             LogisticalTransporterBase startTransmitter = network.getTransmitter(start);
             BlockPos.MutableBlockPos neighbor = new BlockPos.MutableBlockPos();
@@ -418,34 +437,31 @@ public final class TransporterPathfinder {
             }
             //If the blocks are very close together, allow for path finding up to four blocks away
             double maxSearchDistance = Math.max(2 * totalDistance, 4);
+            //Compare against the squared bound so the per-node cutoff avoids a Math.sqrt
+            double maxSearchDistanceSq = maxSearchDistance * maxSearchDistance;
+            //Reused for the popped node each iteration to avoid allocating a fresh BlockPos per node
+            BlockPos.MutableBlockPos currentNode = new BlockPos.MutableBlockPos();
             while (!openSet.isEmpty()) {
-                long currentNodeLong = Long.MAX_VALUE;
-                double lowestFScore = 0;
-                for (long node : openSet) {
-                    if (currentNodeLong == Long.MAX_VALUE || fScore.get(node) < lowestFScore) {
-                        currentNodeLong = node;
-                        lowestFScore = fScore.get(node);
-                    }
-                }
+                long currentNodeLong = pollBestOpenNode();
                 if (currentNodeLong == Long.MAX_VALUE) {
                     //If we have no current node, then exit
                     break;
                 }
-                BlockPos currentNode = BlockPos.of(currentNodeLong);
+                currentNode.set(BlockPos.getX(currentNodeLong), BlockPos.getY(currentNodeLong), BlockPos.getZ(currentNodeLong));
                 //Remove the current node from unchecked and add it to checked
                 openSet.remove(currentNodeLong);
                 closedSet.add(currentNodeLong);
-                if (WorldUtils.distanceBetween(start, currentNode) > maxSearchDistance) {
+                if (start.distSqr(currentNode) > maxSearchDistanceSq) {
                     //If it is too far away for us to keep considering then continue on and see if we have another path that may be valid
                     // Even if it currently has a bit higher of a score
                     continue;
                 }
-                LogisticalTransporterBase currentNodeTransmitter = network.getTransmitter(currentNode);
+                LogisticalTransporterBase currentNodeTransmitter = network.getTransmitter(currentNodeLong);
                 double currentScore = gScore.get(currentNodeLong);
                 for (Direction direction : EnumUtils.DIRECTIONS) {
                     neighbor.setWithOffset(currentNode, direction);
                     long neighborLong = neighbor.asLong();
-                    LogisticalTransporterBase neighborTransmitter = network.getTransmitter(neighbor);
+                    LogisticalTransporterBase neighborTransmitter = network.getTransmitter(neighborLong);
                     if (transportStack.canInsertToTransporter(neighborTransmitter, direction, currentNodeTransmitter)) {
                         //If the neighbor is a transporter and the stack is valid for it
                         double tentativeG = currentScore + neighborTransmitter.getCost();
@@ -456,8 +472,10 @@ public final class TransporterPathfinder {
                             navMap.put(neighborLong, currentNodeLong);
                             gScore.put(neighborLong, tentativeG);
                             //Put the gScore plus estimate in the final score
-                            fScore.put(neighborLong, tentativeG + WorldUtils.distanceBetween(neighbor, finalNode));
+                            double estimatedTotal = tentativeG + WorldUtils.distanceBetween(neighbor, finalNode);
+                            fScore.put(neighborLong, estimatedTotal);
                             openSet.add(neighborLong);
+                            openQueue.add(new PathNode(neighborLong, estimatedTotal));
                         }
                     } else if (isValidDestination(currentNode, currentNodeTransmitter, direction, neighbor, chunkMap)) {
                         //Else if the neighbor is the destination, and we can send to it
@@ -466,6 +484,17 @@ public final class TransporterPathfinder {
                 }
             }
             return false;
+        }
+
+        private long pollBestOpenNode() {
+            while (!openQueue.isEmpty()) {
+                PathNode pathNode = openQueue.poll();
+                long node = pathNode.node();
+                if (openSet.contains(node) && Double.compare(fScore.get(node), pathNode.score()) == 0) {
+                    return node;
+                }
+            }
+            return Long.MAX_VALUE;
         }
 
         /**
@@ -495,7 +524,9 @@ public final class TransporterPathfinder {
         }
 
         private LongList reconstructPath(Long2LongMap navMap, long nextNode) {
+            //Build the full path beginning with finalNode so getPath() can return it directly without a second list
             LongList path = new LongArrayList();
+            path.add(finalNode.asLong());
             do {
                 path.add(nextNode);
                 nextNode = navMap.getOrDefault(nextNode, Long.MAX_VALUE);
@@ -508,10 +539,8 @@ public final class TransporterPathfinder {
         }
 
         public LongList getPath() {
-            LongList path = new LongArrayList(results.size() + 1);
-            path.add(finalNode.asLong());
-            path.addAll(results);
-            return path;
+            //results already begins with finalNode (see reconstructPath), so it can be returned directly
+            return results;
         }
 
         public double getFinalScore() {
@@ -526,6 +555,14 @@ public final class TransporterPathfinder {
         public interface DestChecker {
 
             boolean isValid(Level level, BlockPos pos, @Nullable BlockEntity tile, TransporterStack stack, ItemStack data, Direction side);
+        }
+
+        private record PathNode(long node, double score) implements Comparable<PathNode> {
+
+            @Override
+            public int compareTo(@NotNull PathNode other) {
+                return Double.compare(score, other.score);
+            }
         }
     }
 

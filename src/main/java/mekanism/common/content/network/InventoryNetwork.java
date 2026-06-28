@@ -16,7 +16,6 @@ import mekanism.common.MekanismLang;
 import mekanism.common.content.network.transmitter.LogisticalTransporterBase;
 import mekanism.common.content.transporter.PathfinderCache;
 import mekanism.common.content.transporter.TransporterManager;
-import mekanism.common.content.transporter.TransporterPathfinder;
 import mekanism.common.content.transporter.TransporterStack;
 import mekanism.common.lib.inventory.TransitRequest;
 import mekanism.common.lib.inventory.TransitRequest.TransitResponse;
@@ -27,6 +26,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.GlobalPos;
 import net.minecraft.network.chat.Component;
+import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.chunk.ChunkAccess;
 import net.neoforged.neoforge.items.IItemHandler;
@@ -44,25 +44,29 @@ public class InventoryNetwork extends DynamicNetwork<IItemHandler, InventoryNetw
     }
 
     public List<AcceptorData> calculateAcceptors(TransitRequest request, TransporterStack stack, Long2ObjectMap<ChunkAccess> chunkMap,
-          Map<GlobalPos, Set<TransporterStack>> additionalFlowingStacks, LogisticalTransporterBase start) {
+          Map<GlobalPos, Set<TransporterStack>> additionalFlowingStacks) {
         List<AcceptorData> toReturn = new ArrayList<>();
+        Level world = getWorld();
+        //Shared across the pass so multiple sides backed by the same handler instance only read the inventory once
+        TransporterManager.CachedInventory inventoryCache = new TransporterManager.CachedInventory();
         for (ObjectIterator<Long2ObjectMap.Entry<Map<Direction, IItemHandler>>> iterator = acceptorCache.getAcceptorFastIterator(); iterator.hasNext(); ) {
             Long2ObjectMap.Entry<Map<Direction, IItemHandler>> entry = iterator.next();
             long pos = entry.getLongKey();
             if (pos != stack.homeLocation) {
                 BlockPos blockPos = BlockPos.of(pos);
-                BlockEntity acceptor = WorldUtils.getTileEntity(getWorld(), chunkMap, blockPos);
-                Map<TransitResponse, AcceptorData> dataMap = new HashMap<>();
-                GlobalPos position = GlobalPos.of(getWorld().dimension(), blockPos);
+                BlockEntity acceptor = null;
+                boolean fetchedAcceptor = false;
+                Map<TransitResponse, AcceptorData> dataMap = null;
+                GlobalPos position = null;
                 for (Map.Entry<Direction, IItemHandler> acceptorEntry : entry.getValue().entrySet()) {
                     IItemHandler handler = acceptorEntry.getValue();
                     Direction side = acceptorEntry.getKey();
-                    PathfinderCache.CachedPath cachedPath = PathfinderCache.getSingleCache(start, blockPos, side);
-                    if (cachedPath != null && !TransporterPathfinder.checkPath(this, cachedPath.path(), stack)) {
-                        continue;//invalid path, no need to simulate
-                    }
                     //TODO: Figure out how we want to best handle the color check, as without doing it here we don't
                     // actually need to even query the TE
+                    if (!fetchedAcceptor) {
+                        acceptor = WorldUtils.getTileEntity(world, chunkMap, blockPos);
+                        fetchedAcceptor = true;
+                    }
                     if (acceptor instanceof ISideConfiguration config) {
                         //If the acceptor in question implements the mekanism interface, check that the color matches and bail fast if it doesn't
                         if (config.getEjector().hasStrictInput()) {
@@ -72,15 +76,21 @@ public class InventoryNetwork extends DynamicNetwork<IItemHandler, InventoryNetw
                             }
                         }
                     }
-                    TransitResponse response = TransporterManager.getPredictedInsert(position, side, handler, request, additionalFlowingStacks);
+                    if (position == null) {
+                        position = GlobalPos.of(world.dimension(), blockPos);
+                    }
+                    TransitResponse response = TransporterManager.getPredictedInsert(position, side, handler, request, additionalFlowingStacks, inventoryCache);
                     if (!response.isEmpty()) {
                         Direction opposite = side.getOpposite();
                         //If the response isn't empty, check if we already have acceptor data for
                         // a matching response at the destination
-                        AcceptorData data = dataMap.get(response);
+                        AcceptorData data = dataMap == null ? null : dataMap.get(response);
                         if (data == null) {
                             //If we don't, add a new acceptor data for the response and position with side
                             data = new AcceptorData(blockPos, response, opposite);
+                            if (dataMap == null) {
+                                dataMap = new HashMap<>();
+                            }
                             dataMap.put(response, data);
                             toReturn.add(data);
                             //Note: In theory this shouldn't cause any issues if some exposed slots overlap but are for

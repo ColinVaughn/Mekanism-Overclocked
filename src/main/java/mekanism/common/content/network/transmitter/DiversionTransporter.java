@@ -177,13 +177,18 @@ public class DiversionTransporter extends LogisticalTransporterBase {
     }
 
     private boolean modeReqsMet(DiversionControl mode) {
-        //TODO: Eventually it might be nice to make this use wasGettingPowered so as to avoid looking at the world when checking the mode reqs
-        // as this might provide a decent boost to diversion transporter performance
         return switch (mode) {
-            case HIGH -> isGettingPowered();
-            case LOW -> !isGettingPowered();
+            case HIGH -> getCachedPowerState();
+            case LOW -> !getCachedPowerState();
             default -> true;
         };
+    }
+
+    private boolean getCachedPowerState() {
+        if (wasGettingPower == null) {
+            wasGettingPower = isGettingPowered();
+        }
+        return wasGettingPower;
     }
 
     private boolean isGettingPowered() {

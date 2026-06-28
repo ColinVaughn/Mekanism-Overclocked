@@ -136,4 +136,39 @@ class DistributionTest {
         Assertions.assertEquals(1, lyingHandler.getAccepted());
         Assertions.assertEquals(8, specificHandler.getAccepted());
     }
+
+    @Test
+    @DisplayName("Test that a Target reused via reset() distributes identically to a fresh Target")
+    void testTargetReuseAfterReset() {
+        int toSend = 10;
+        //Dirty the target with an unrelated distribution first (leaves handlers/needed/handlerCount populated)
+        IntegerTarget reused = getTargets(3, 2, 2);
+        EmitUtils.sendToAcceptors(reused, 7, VOID_RESOURCE);
+        //Reset should fully restore it to a pristine, empty state
+        reused.reset();
+        Assertions.assertEquals(0, reused.getHandlerCount());
+
+        IntegerHandler reusedInfinite1 = new InfiniteIntegerHandler();
+        IntegerHandler reusedInfinite2 = new InfiniteIntegerHandler();
+        IntegerHandler reusedSpecific = new SpecificAmountIntegerHandler(1);
+        reused.addHandler(reusedInfinite1);
+        reused.addHandler(reusedInfinite2);
+        reused.addHandler(reusedSpecific);
+        int sentReused = EmitUtils.sendToAcceptors(reused, toSend, VOID_RESOURCE);
+
+        //A brand-new target with the same handler setup must produce identical results
+        IntegerTarget fresh = new IntegerTarget();
+        IntegerHandler freshInfinite1 = new InfiniteIntegerHandler();
+        IntegerHandler freshInfinite2 = new InfiniteIntegerHandler();
+        IntegerHandler freshSpecific = new SpecificAmountIntegerHandler(1);
+        fresh.addHandler(freshInfinite1);
+        fresh.addHandler(freshInfinite2);
+        fresh.addHandler(freshSpecific);
+        int sentFresh = EmitUtils.sendToAcceptors(fresh, toSend, VOID_RESOURCE);
+
+        Assertions.assertEquals(sentFresh, sentReused);
+        Assertions.assertEquals(freshInfinite1.getAccepted(), reusedInfinite1.getAccepted());
+        Assertions.assertEquals(freshInfinite2.getAccepted(), reusedInfinite2.getAccepted());
+        Assertions.assertEquals(freshSpecific.getAccepted(), reusedSpecific.getAccepted());
+    }
 }

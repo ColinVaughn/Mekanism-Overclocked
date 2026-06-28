@@ -17,6 +17,9 @@ public class BasicHeatCapacitor implements IHeatCapacitor {
 
     @Nullable
     private final IContentsListener listener;
+    //Listener fired when heat is handed to this capacitor, used to wake a sleeping network
+    @Nullable
+    private Runnable heatReceivedListener;
 
     private double heatCapacity;
 
@@ -94,11 +97,25 @@ public class BasicHeatCapacitor implements IHeatCapacitor {
     @Override
     public void handleHeat(double transfer) {
         heatToHandle += transfer;
+        if (transfer != 0 && heatReceivedListener != null) {
+            heatReceivedListener.run();
+        }
+    }
+
+    public void setHeatReceivedListener(@Nullable Runnable heatReceivedListener) {
+        this.heatReceivedListener = heatReceivedListener;
     }
 
     @Override
     public boolean isAmbientTemperature() {
         return Mth.equal(getTemperature(), getAmbientTemperature());
+    }
+
+    /**
+     * {@return true if this capacitor has pending heat that {@link #update()} would apply this tick}
+     */
+    public boolean hasPendingHeat() {
+        return heatToHandle != 0 && Math.abs(heatToHandle) > HeatAPI.EPSILON;
     }
 
     public void update() {

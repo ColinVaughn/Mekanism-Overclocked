@@ -9,10 +9,12 @@ import mekanism.common.Mekanism;
 import mekanism.common.capabilities.Capabilities;
 import mekanism.common.network.to_client.radiation.PacketEnvironmentalRadiationData;
 import mekanism.common.network.to_client.radiation.PacketPlayerRadiationData;
+import mekanism.common.registries.MekanismAttachmentTypes;
 import mekanism.common.util.MekanismUtils;
 import net.minecraft.SharedConstants;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.player.Player;
@@ -55,14 +57,21 @@ public class PlayerExposure {
         if (!RadiationManager.isGlobalRadiationEnabled()) {
             return;
         }
+        RadiationManager radiationManager = RadiationManager.get();
+        boolean hasEnvironmentalSources = radiationManager.hasRadiationSources(entity.level());
+        Double existingRadiation = entity.getExistingDataOrNull(MekanismAttachmentTypes.RADIATION);
+        boolean isIrradiated = existingRadiation != null && existingRadiation > radiationManager.baselineRadiation();
+        if (!hasEnvironmentalSources && !isIrradiated) {
+            return;
+        }
         IRadiationEntity radiationCap = entity.getCapability(Capabilities.RADIATION_ENTITY);
         // each tick, there is a 1/20 chance we will apply radiation to each player
         // this helps distribute the CPU load across ticks, and makes exposure slightly inconsistent
         if (entity.level().getRandom().nextInt(SharedConstants.TICKS_PER_SECOND) == 0) {
-            double magnitude = RadiationManager.get().getRadiationLevel(entity);
-            if (magnitude > RadiationManager.get().baselineRadiation() && (!(entity instanceof Player player) || MekanismUtils.isPlayingMode(player))) {
+            double magnitude = hasEnvironmentalSources ? radiationManager.getRadiationLevel(entity) : radiationManager.baselineRadiation();
+            if (magnitude > radiationManager.baselineRadiation() && (!(entity instanceof Player player) || MekanismUtils.isPlayingMode(player))) {
                 // apply radiation to the player
-                RadiationManager.get().radiate(entity, magnitude / 3_600D); // convert to Sv/s
+                radiationManager.radiate(entity, magnitude / 3_600D); // convert to Sv/s
             }
             if (radiationCap != null) {
                 radiationCap.decay();
@@ -102,8 +111,9 @@ public class PlayerExposure {
         MinecraftServer server = ServerLifecycleHooks.getCurrentServer();
         if (server != null) {
             //Validate it is not null in case we somehow are being called from the client or at some other unexpected time
-            for (ServerPlayer player : server.getPlayerList().getPlayers()) {
-                if (player.level().dimension() == dimension) {
+            ServerLevel level = server.getLevel(dimension);
+            if (level != null) {
+                for (ServerPlayer player : level.players()) {
                     updateClientRadiation(player);
                 }
             }

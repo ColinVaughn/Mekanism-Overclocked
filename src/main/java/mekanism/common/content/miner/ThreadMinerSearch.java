@@ -10,12 +10,12 @@ import java.util.function.IntFunction;
 import mekanism.api.annotations.NothingNullByDefault;
 import mekanism.api.text.IHasTextComponent.IHasEnumNameTextComponent;
 import mekanism.api.text.ILangEntry;
+import mekanism.common.Mekanism;
 import mekanism.common.MekanismLang;
+import mekanism.common.block.BlockBounding;
 import mekanism.common.tags.MekanismTags;
-import mekanism.common.tile.TileEntityBoundingBlock;
 import mekanism.common.tile.machine.TileEntityDigitalMiner;
 import mekanism.common.util.MekanismUtils;
-import mekanism.common.util.WorldUtils;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.codec.ByteBufCodecs;
@@ -31,6 +31,11 @@ import net.minecraft.world.level.block.state.properties.BedPart;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.level.block.state.properties.DoubleBlockHalf;
 
+/**
+ * Background thread that scans the miner's region and records every position that should be mined. This reads filter state directly from the {@link TileEntityDigitalMiner},
+ * which is only safe because the miner stops and resets the search before any targeting configuration can change. Any future code path that mutates filters while a search is
+ * running must reset the searcher instead.
+ */
 public class ThreadMinerSearch extends Thread {
 
     private final TileEntityDigitalMiner tile;
@@ -56,49 +61,56 @@ public class ThreadMinerSearch extends Thread {
             state = State.FINISHED;
             return;
         }
-        Reference2BooleanMap<Block> acceptedItems = new Reference2BooleanOpenHashMap<>();
+        long totalSize = tile.getTotalSize();
+        if (totalSize > Integer.MAX_VALUE) {
+            //The region is too large to be represented by our int-based index space
+            Mekanism.logger.error("Digital Miner search region at {} is too large to search ({} blocks); aborting search.", tile.getBlockPos(), totalSize);
+            state = State.FINISHED;
+            return;
+        }
+        int size = (int) totalSize;
+        //Cache the block-level verdict per unique block so the relatively expensive checks only run once per block rather than once per position
+        Reference2BooleanMap<Block> blockVerdicts = new Reference2BooleanOpenHashMap<>();
         BlockPos pos = tile.getStartingPos();
         int diameter = tile.getDiameter();
-        int size = tile.getTotalSize();
-        Block info;
         BlockPos minerPos = tile.getBlockPos();
-        for (int i = 0; i < size; i++) {
+        //Reuse a single mutable position rather than allocating a new BlockPos for every block in the region
+        BlockPos.MutableBlockPos testPos = new BlockPos.MutableBlockPos();
+        //If the entire region is air (or unloaded) there is nothing to find, so skip walking every position
+        for (int i = 0; !chunkCache.isAllEmpty() && i < size; i++) {
             if (tile.isRemoved() || isInterrupted()) {
                 //Make sure the miner is still valid and something hasn't gone wrong
                 return;
             }
-            BlockPos testPos = TileEntityDigitalMiner.getOffsetForIndex(pos, diameter, i);
-            if (minerPos.equals(testPos) || WorldUtils.getTileEntity(TileEntityBoundingBlock.class, chunkCache, testPos) != null) {
-                //Skip the miner itself, and also skip any bounding blocks
+            TileEntityDigitalMiner.getOffsetForIndex(testPos, pos, diameter, i);
+            if (minerPos.equals(testPos)) {
+                //Skip the miner itself
                 continue;
             }
             BlockState state = chunkCache.getBlockState(testPos);
-            if (state.isAir() || state.is(MekanismTags.Blocks.MINER_BLACKLIST) || shouldSkipState(state) || state.getDestroySpeed(chunkCache, testPos) < 0) {
-                //Skip air, blacklisted blocks, special cased block states, and unbreakable blocks
-                continue;
-            }
-            info = state.getBlock();
-            if (MekanismUtils.isLiquidBlock(info)) {//Skip liquids
+            Block block = state.getBlock();
+            if (block instanceof BlockBounding) {
+                //Skip any bounding blocks, checked independently of filter matching so inverse mode can't target the machine itself
                 continue;
             }
             boolean accepted;
-            if (acceptedItems.containsKey(info)) {
-                accepted = acceptedItems.getBoolean(info);
+            if (blockVerdicts.containsKey(block)) {
+                accepted = blockVerdicts.getBoolean(block);
             } else {
-                if (tile.isReplaceTarget(info.asItem())) {
-                    //If it is a replace target just mark it as never being accepted
-                    accepted = false;
-                } else {
-                    //Ensure that the inverse mode is the opposite of the filter match
-                    accepted = tile.getInverse() != tile.getFilterManager().anyEnabledMatch(state, MinerFilter::canFilter);
-                }
-                acceptedItems.put(info, accepted);
+                accepted = isBlockAccepted(state, block);
+                blockVerdicts.put(block, accepted);
             }
-            if (accepted) {
-                long chunk = ChunkPos.asLong(testPos);
-                oresToMine.computeIfAbsent(chunk, k -> new BitSet()).set(i);
-                found++;
+            if (!accepted) {
+                continue;
             }
+            //The block matches our filters; now apply the per-state/per-position checks that can't be cached at the block level
+            if (shouldSkipState(state) || state.getDestroySpeed(chunkCache, testPos) < 0) {
+                //Skip special cased block states (two tall flowers, beds, doors) and unbreakable blocks
+                continue;
+            }
+            long chunk = ChunkPos.asLong(testPos);
+            oresToMine.computeIfAbsent(chunk, k -> new BitSet()).set(i);
+            found++;
         }
 
         state = State.FINISHED;
@@ -110,6 +122,27 @@ public class ThreadMinerSearch extends Thread {
             //Only update search if we are still valid and didn't get replaced due to a reset call
             tile.updateFromSearch(oresToMine, found);
         }
+    }
+
+    /**
+     * Computes whether a block is eligible to be mined based solely on block-level state, which is safe to cache per {@link Block} as none of these checks depend on the
+     * block's position. Per-position checks are handled separately by the caller.
+     */
+    private boolean isBlockAccepted(BlockState state, Block block) {
+        if (state.isAir() || state.is(MekanismTags.Blocks.MINER_BLACKLIST)) {
+            //Skip air and blacklisted blocks
+            return false;
+        }
+        if (MekanismUtils.isLiquidBlock(block)) {
+            //Skip liquids
+            return false;
+        }
+        if (tile.isReplaceTarget(block.asItem())) {
+            //Never mine a block we use as a replacement target
+            return false;
+        }
+        //Ensure that the inverse mode is the opposite of the filter match
+        return tile.getInverse() != tile.getFilterManager().anyEnabledMatch(state, MinerFilter::canFilter);
     }
 
     /**

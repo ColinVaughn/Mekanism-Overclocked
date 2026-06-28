@@ -27,6 +27,9 @@ public final class TextUtils {
     }
 
     public static Component getHoursMinutes(TickRateManager tickRateManager, long ticks) {
+        if (ticks == Long.MAX_VALUE) {
+            return MekanismLang.INFINITE.translate();
+        }
         //Ensure no one somehow passes in invalid data
         float tickRate = Math.max(tickRateManager.tickrate(), TickRateManager.MIN_TICKRATE);
         int minutes = Mth.ceil(ticks / (60.0 * tickRate));

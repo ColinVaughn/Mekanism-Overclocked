@@ -2,7 +2,6 @@ package mekanism.client.render.transmitter;
 
 import com.mojang.blaze3d.vertex.PoseStack;
 import it.unimi.dsi.fastutil.objects.ObjectOpenHashSet;
-import java.util.ArrayList;
 import java.util.Collection;
 import java.util.EnumMap;
 import java.util.Map;
@@ -61,6 +60,9 @@ public class RenderLogisticalTransporter extends RenderTransmitterBase<TileEntit
     private static TextureAtlasSprite torchOnIcon;
     private final ModelTransporterBox modelBox;
     private final LazyItemRenderer itemRenderer = new LazyItemRenderer();
+    private final Set<TransportInformation> seenTransit = new ObjectOpenHashSet<>();
+    private final TransportInformation transitLookup = new TransportInformation();
+    private final float[] stackPos = new float[3];
 
     public RenderLogisticalTransporter(BlockEntityRendererProvider.Context context) {
         super(context);
@@ -86,17 +88,27 @@ public class RenderLogisticalTransporter extends RenderTransmitterBase<TileEntit
                 itemRenderer.init(tile.getLevel(), pos);
 
                 float partial = partialTick * transporter.tier.getSpeed();
-                Collection<TransporterStack> reducedTransit = getReducedTransit(inTransit);
-                for (TransporterStack stack : reducedTransit) {
-                    float[] stackPos = TransporterUtils.getStackPosition(transporter, stack, partial);
-                    matrix.pushPose();
-                    matrix.translate(stackPos[0], stackPos[1], stackPos[2]);
-                    matrix.scale(0.75F, 0.75F, 0.75F);
-                    itemRenderer.renderAsStack(matrix, renderer, stack.itemStack, light);
-                    matrix.popPose();
-                    if (stack.color != null) {
-                        modelBox.render(matrix, renderer, overlayLight, stackPos[0], stackPos[1], stackPos[2], stack.color);
+                try {
+                    for (TransporterStack stack : inTransit) {
+                        if (stack != null && !stack.itemStack.isEmpty()) {
+                            transitLookup.set(stack);
+                            if (!seenTransit.contains(transitLookup)) {
+                                //Only render one stack for matching item/color/progress combinations.
+                                seenTransit.add(new TransportInformation(transitLookup));
+                                TransporterUtils.getStackPosition(transporter, stack, partial, stackPos);
+                                matrix.pushPose();
+                                matrix.translate(stackPos[0], stackPos[1], stackPos[2]);
+                                matrix.scale(0.75F, 0.75F, 0.75F);
+                                itemRenderer.renderAsStack(matrix, renderer, stack.itemStack, light);
+                                matrix.popPose();
+                                if (stack.color != null) {
+                                    modelBox.render(matrix, renderer, overlayLight, stackPos[0], stackPos[1], stackPos[2], stack.color);
+                                }
+                            }
+                        }
                     }
+                } finally {
+                    seenTransit.clear();
                 }
                 matrix.popPose();
             }
@@ -130,22 +142,6 @@ public class RenderLogisticalTransporter extends RenderTransmitterBase<TileEntit
         return super.shouldRenderTransmitter(tile, camera) || tile instanceof TileEntityDiversionTransporter;
     }
 
-    /**
-     * Shrink the in transit list as much as possible. Don't try to render things of the same type that are in the same spot with the same color, ignoring stack size
-     */
-    private Collection<TransporterStack> getReducedTransit(Collection<TransporterStack> inTransit) {
-        Collection<TransporterStack> reducedTransit = new ArrayList<>();
-        Set<TransportInformation> information = new ObjectOpenHashSet<>();
-        for (TransporterStack stack : inTransit) {
-            if (stack != null && !stack.itemStack.isEmpty() && information.add(new TransportInformation(stack))) {
-                //Ensure the stack is valid AND we did not already have information matching the stack
-                //We use add to check if it already contained the value, so that we only have to query the set once
-                reducedTransit.add(stack);
-            }
-        }
-        return reducedTransit;
-    }
-
     private Model3D getOverlayModel(DiversionTransporter transporter, Direction side) {
         //Get the model or set it up if needed
         Model3D model = cachedOverlays.computeIfAbsent(side, face -> {
@@ -166,14 +162,24 @@ public class RenderLogisticalTransporter extends RenderTransmitterBase<TileEntit
     private static class TransportInformation {
 
         @Nullable
-        private final EnumColor color;
-        private final HashedItem item;
-        private final int progress;
+        private EnumColor color;
+        private HashedItem item;
+        private int progress;
 
-        private TransportInformation(TransporterStack transporterStack) {
+        private TransportInformation() {
+            item = HashedItem.raw(ItemStack.EMPTY);
+        }
+
+        private TransportInformation(TransportInformation other) {
+            progress = other.progress;
+            color = other.color;
+            item = other.item;
+        }
+
+        private void set(TransporterStack transporterStack) {
             this.progress = transporterStack.progress;
             this.color = transporterStack.color;
-            this.item = HashedItem.create(transporterStack.itemStack);
+            this.item = HashedItem.raw(transporterStack.itemStack);
         }
 
         @Override

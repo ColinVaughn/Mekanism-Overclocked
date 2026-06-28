@@ -6,7 +6,7 @@ license="MIT"
 [[mods]]
     modId="mekanismgenerators"
     version="${file.jarVersion}"
-    displayName="Mekanism: Generators"
+    displayName="Mekanism: Overclocked - Generators"
     displayURL="https://aidancbrady.com/mekanism/"
     authors="Aidancbrady, Thommy101, Thiakil, pupnewfster, dizzyd"
     credits="unpairedbracket, CyanideX, Ridanisaurus and many others"

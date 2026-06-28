@@ -6,12 +6,12 @@ license="MIT"
 [[mods]]
     modId="mekanism"
     version="${file.jarVersion}"
-    displayName="Mekanism"
+    displayName="Mekanism: Overclocked"
     displayURL="https://aidancbrady.com/mekanism/"
     authors="Aidancbrady, Thommy101, Thiakil, pupnewfster, dizzyd"
     credits="unpairedbracket, CyanideX, Ridanisaurus and many others"
     logoFile="logo.png"
-    description='''Mekanism is a Minecraft add-on featuring high-tech machinery that can be used to create powerful tools, armor, and weapons.'''
+    description='''Mekanism: Overclocked is a fork of Mekanism, a Minecraft add-on featuring high-tech machinery that can be used to create powerful tools, armor, and weapons.'''
 
 [[dependencies.mekanism]]
     modId="minecraft"

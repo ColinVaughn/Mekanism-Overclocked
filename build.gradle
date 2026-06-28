@@ -252,7 +252,7 @@ def setupTasks(SourceSet sourceSet) {
 group = 'mekanism'
 def basicVersion = "${mod_version}." + (System.getenv('BUILD_NUMBER') ?: 'homebaked')
 version = "${minecraft_version}-${basicVersion}"
-project.base.archivesName = 'Mekanism'
+project.base.archivesName = 'MekanismOverclocked'
 java {
     toolchain {
         languageVersion.set(JavaLanguageVersion.of("${java_version}"))
@@ -571,9 +571,9 @@ def secondaryJar(SourceSet sourceSet, String title) {
 }
 
 def apiJar = secondaryJar(sourceSets.api, '')
-def additionsJar = secondaryJar(sourceSets.additions, 'MekanismAdditions')
-def generatorsJar = secondaryJar(sourceSets.generators, 'MekanismGenerators')
-def toolsJar = secondaryJar(sourceSets.tools, 'MekanismTools')
+def additionsJar = secondaryJar(sourceSets.additions, 'MekanismOverclockedAdditions')
+def generatorsJar = secondaryJar(sourceSets.generators, 'MekanismOverclockedGenerators')
+def toolsJar = secondaryJar(sourceSets.tools, 'MekanismOverclockedTools')
 
 def mergeModuleResources = tasks.register('mergeModuleResources', MergeModuleResources) {
     dependsOn('classes', 'apiClasses', 'additionsClasses', 'generatorsClasses', 'toolsClasses')
@@ -723,6 +723,8 @@ if (System.getenv('CURSEFORGE_KEY') != null || project.hasProperty('curseforgeKe
         apiToken = System.getenv('CURSEFORGE_KEY') ?: project.findProperty('curseforgeKey')
 
         //Main Mekanism Project
+        //TODO(Mekanism: Overclocked): These CurseForge project IDs (268560 here, and 345425/268566/268567 below)
+        // point to the ORIGINAL Mekanism projects. Replace them with the Mekanism: Overclocked project IDs before publishing.
         def mainCfUpload = task.upload(268560, jar) { main ->
             setGenericCurseArtifactData(main, changelogFile)
             //Include the API jar as a secondary file to the main file
@@ -797,6 +799,8 @@ if (System.getenv('MODRINTH_TOKEN') != null || project.hasProperty('modrinthToke
         } else {
             token = System.getenv('MODRINTH_TOKEN')
         }
+        //TODO(Mekanism: Overclocked): This Modrinth project ID (and the secondary module IDs a6F3uASn/OFVYKsAk/tqQpq1lt)
+        // point to the ORIGINAL Mekanism projects. Replace them with the Mekanism: Overclocked project IDs before publishing.
         projectId = 'Ce6I4WUE'
         //Use the full "basic" version number rather than just mod version number so that if multiple releases end up happening due to bugs
         // then we don't run into conflicts in uploading

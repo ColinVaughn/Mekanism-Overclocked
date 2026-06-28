@@ -73,19 +73,18 @@ public class MinerRegionCache implements CollisionGetter {
                 this.chunks[x - this.centerX][z - this.centerZ] = chunkAccess;
                 if (chunkAccess == null) {
                     LOGGER.error("Failed to load chunk for searcher cache: {}, {}", x, z);
-                }
-            }
-        }
-
-        for (int x = SectionPos.blockToSectionCoord(centerPos.getX()); x <= SectionPos.blockToSectionCoord(offsetPos.getX()); x++) {
-            for (int z = SectionPos.blockToSectionCoord(centerPos.getZ()); z <= SectionPos.blockToSectionCoord(offsetPos.getZ()); z++) {
-                ChunkAccess chunkaccess = this.chunks[x - this.centerX][z - this.centerZ];
-                if (chunkaccess != null && !chunkaccess.isYSpaceEmpty(centerPos.getY(), offsetPos.getY())) {
+                } else if (this.allEmpty && !chunkAccess.isYSpaceEmpty(centerPos.getY(), offsetPos.getY())) {
                     this.allEmpty = false;
-                    return;
                 }
             }
         }
+    }
+
+    /**
+     * @return {@code true} if every loaded chunk in the region has no blocks within the searched Y range, letting the search short-circuit
+     */
+    public boolean isAllEmpty() {
+        return allEmpty;
     }
 
     private ChunkAccess getChunk(BlockPos pos) {
@@ -97,10 +96,14 @@ public class MinerRegionCache implements CollisionGetter {
         int j = z - this.centerZ;
         if (i >= 0 && i < this.chunks.length && j >= 0 && j < this.chunks[i].length) {
             ChunkAccess chunkaccess = this.chunks[i][j];
-            return chunkaccess != null ? chunkaccess : new EmptyLevelChunk(this.level, new ChunkPos(x, z), this.plains.get());
-        } else {
-            return new EmptyLevelChunk(this.level, new ChunkPos(x, z), this.plains.get());
+            if (chunkaccess == null) {
+                //Cache an empty chunk for any chunk that wasn't loaded so repeated lookups don't keep allocating one
+                chunkaccess = new EmptyLevelChunk(this.level, new ChunkPos(x, z), this.plains.get());
+                this.chunks[i][j] = chunkaccess;
+            }
+            return chunkaccess;
         }
+        return new EmptyLevelChunk(this.level, new ChunkPos(x, z), this.plains.get());
     }
 
     @Override

@@ -2,7 +2,6 @@ package mekanism.common.content.miner;
 
 import com.mojang.serialization.MapCodec;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
-import java.util.Objects;
 import java.util.function.Function;
 import mekanism.api.SerializationConstants;
 import mekanism.common.content.filter.FilterType;
@@ -13,6 +12,7 @@ import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.state.BlockState;
 import org.jetbrains.annotations.NotNull;
 
@@ -47,11 +47,12 @@ public class MinerItemStackFilter extends MinerFilter<MinerItemStackFilter> impl
 
     @Override
     public boolean canFilter(BlockState state) {
-        ItemStack itemStack = new ItemStack(state.getBlock());
-        if (itemStack.isEmpty()) {
+        //Avoid allocating an ItemStack here as this is evaluated for every block the miner scans
+        Item item = state.getBlock().asItem();
+        if (item == Items.AIR) {
             return false;
         }
-        return itemType.is(itemStack.getItemHolder());
+        return itemType.is(item);
     }
 
     @Override

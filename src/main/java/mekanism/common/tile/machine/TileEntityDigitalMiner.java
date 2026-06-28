@@ -916,9 +916,13 @@ public class TileEntityDigitalMiner extends TileEntityMekanism implements IChunk
         }
     }
 
-    public int getTotalSize() {
-        int diameter = getDiameter();
-        return diameter * diameter * (getMaxY() - getMinY() + 1);
+    /**
+     * @return the total number of blocks in the mining region. Uses {@code long} math as for large radii the value can exceed {@link Integer#MAX_VALUE}, which callers that
+     * index into the region must check for before casting.
+     */
+    public long getTotalSize() {
+        long diameter = getDiameter();
+        return diameter * diameter * (getMaxY() - getMinY() + 1L);
     }
 
     public int getDiameter() {
@@ -931,6 +935,13 @@ public class TileEntityDigitalMiner extends TileEntityMekanism implements IChunk
 
     public static BlockPos getOffsetForIndex(BlockPos start, int diameter, int index) {
         return start.offset(index % diameter, index / diameter / diameter, (index / diameter) % diameter);
+    }
+
+    /**
+     * Mutable variant of {@link #getOffsetForIndex(BlockPos, int, int)} that writes the resolved position into {@code dest} rather than allocating a new {@link BlockPos}.
+     */
+    public static void getOffsetForIndex(BlockPos.MutableBlockPos dest, BlockPos start, int diameter, int index) {
+        dest.set(start.getX() + index % diameter, start.getY() + index / diameter / diameter, start.getZ() + (index / diameter) % diameter);
     }
 
     @Override

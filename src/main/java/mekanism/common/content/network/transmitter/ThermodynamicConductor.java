@@ -23,6 +23,7 @@ import mekanism.common.tile.transmitter.TileEntityTransmitter;
 import mekanism.common.upgrade.transmitter.ThermodynamicConductorUpgradeData;
 import mekanism.common.upgrade.transmitter.TransmitterUpgradeData;
 import mekanism.common.util.NBTUtils;
+import mekanism.common.util.WorldUtils;
 import net.minecraft.core.Direction;
 import net.minecraft.core.Holder;
 import net.minecraft.core.HolderLookup;
@@ -46,7 +47,23 @@ public class ThermodynamicConductor extends Transmitter<IHeatHandler, HeatNetwor
         super(tile, TransmissionType.HEAT);
         this.tier = Attribute.getTier(blockProvider, ConductorTier.class);
         buffer = VariableHeatCapacitor.create(tier.getHeatCapacity(), tier::getInverseConduction, tier::getInverseConductionInsulation, ambientTemperature, this);
+        //Wake our network whenever heat is pushed into this conductor so it can resume ticking if it had gone idle
+        buffer.setHeatReceivedListener(this::onHeatReceived);
         capacitors = Collections.singletonList(buffer);
+    }
+
+    private void onHeatReceived() {
+        HeatNetwork network = getTransmitterNetwork();
+        if (network != null) {
+            network.wakeUp();
+        }
+    }
+
+    /**
+     * {@return true if this conductor is at ambient temperature with no pending heat}
+     */
+    public boolean isSettled() {
+        return buffer.isAmbientTemperature() && !buffer.hasPendingHeat();
     }
 
     @Override
@@ -145,6 +162,8 @@ public class ThermodynamicConductor extends Transmitter<IHeatHandler, HeatNetwor
     @Override
     public void onContentsChanged() {
         if (!isRemote()) {
+            //Heat just changed (applied via update() or set directly); make sure the network is awake to react
+            onHeatReceived();
             if (clientTemperature == -1) {
                 clientTemperature = ambientTemperature.getAsDouble();
             }
@@ -176,7 +195,8 @@ public class ThermodynamicConductor extends Transmitter<IHeatHandler, HeatNetwor
     public double incrementAdjacentTransfer(double currentAdjacentTransfer, double tempToTransfer, @NotNull Direction side) {
         if (tempToTransfer > 0 && hasTransmitterNetwork()) {
             HeatNetwork transmitterNetwork = getTransmitterNetwork();
-            ThermodynamicConductor adjacent = transmitterNetwork.getTransmitter(getBlockPos().relative(side));
+            //Use the primitive long position to avoid allocating a BlockPos every transfer (this runs per connected side per tick)
+            ThermodynamicConductor adjacent = transmitterNetwork.getTransmitter(WorldUtils.relativePos(getWorldPositionLong(), side));
             if (adjacent != null) {
                 //Heat transmitter to heat transmitter, don't count as "adjacent transfer"
                 return currentAdjacentTransfer;

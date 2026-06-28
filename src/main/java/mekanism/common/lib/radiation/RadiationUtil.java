@@ -1,5 +1,6 @@
 package mekanism.common.lib.radiation;
 
+import mekanism.api.math.MathUtils;
 import mekanism.api.radiation.IRadiationSource;
 import mekanism.api.radiation.capability.IRadiationEntity;
 import mekanism.api.radiation.capability.IRadiationShielding;
@@ -25,13 +26,20 @@ public class RadiationUtil {
      */
     public static long getDecayTime(double magnitude, boolean source) {
         double decayRate = source ? MekanismConfig.general.radiationSourceDecayRate.get() : MekanismConfig.general.radiationTargetDecayRate.get();
-        long ticks = 0;
-        double localMagnitude = magnitude;
-        while (localMagnitude > RadiationManager.get().minRadiationMagnitude()) {
-            localMagnitude *= decayRate;
-            ticks += SharedConstants.TICKS_PER_SECOND;
+        return getDecayTime(magnitude, decayRate);
+    }
+
+    static long getDecayTime(double magnitude, double decayRate) {
+        double minMagnitude = RadiationManager.get().minRadiationMagnitude();
+        if (!(magnitude > minMagnitude)) {
+            return 0;
+        } else if (!(decayRate > 0)) {
+            return SharedConstants.TICKS_PER_SECOND;
+        } else if (decayRate >= 1) {
+            return Long.MAX_VALUE;
         }
-        return ticks;
+        long decaySteps = MathUtils.ceilToLong(Math.log(minMagnitude / magnitude) / Math.log(decayRate));
+        return MathUtils.multiplyClamped(decaySteps, SharedConstants.TICKS_PER_SECOND);
     }
 
     public static double getRadiationResistance(LivingEntity entity) {

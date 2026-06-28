@@ -52,6 +52,18 @@ public abstract class Target<HANDLER, RESOURCE> {
     }
 
     /**
+     * Clears this target so it can be reused for another distribution pass without reallocating the backing lists.
+     *
+     * @apiNote Only valid for targets created via {@link #Target(int)} or {@link #Target()}; targets backed by an external handler collection ({@link #Target(Collection)})
+     * must not be reused.
+     */
+    public void reset() {
+        handlers.clear();
+        needed.clear();
+        handlerCount = 0;
+    }
+
+    /**
      * Sends the remaining amount to each handler we still have not settled on an amount for. We increment the amount sent in splitInfo as well as adjust the split as
      * needed if one ends up accepting less than it originally wanted. (The most likely case this would change is with multi-blocks where it may return the same desire to
      * all connections, but get satisfied by our first connection).

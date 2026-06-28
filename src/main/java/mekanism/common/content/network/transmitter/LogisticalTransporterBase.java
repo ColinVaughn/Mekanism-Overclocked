@@ -5,6 +5,7 @@ import it.unimi.dsi.fastutil.ints.Int2ObjectMaps;
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.ints.IntOpenHashSet;
 import it.unimi.dsi.fastutil.ints.IntSet;
+import it.unimi.dsi.fastutil.ints.IntSets;
 import it.unimi.dsi.fastutil.longs.Long2ReferenceMap;
 import it.unimi.dsi.fastutil.longs.Long2ReferenceRBTreeMap;
 import it.unimi.dsi.fastutil.objects.ObjectIterator;
@@ -142,32 +143,34 @@ public abstract class LogisticalTransporterBase extends Transmitter<IItemHandler
     public void onUpdateServer() {
         if (getTransmitterNetwork() != null) {
             //Pull items into the transporter
-            if (delay > 0) {
-                //If a delay has been imposed, wait a bit
-                delay--;
-            } else {
-                //Reset delay to 3 ticks; if nothing is available to insert OR inserted, we'll try again in 3 ticks
-                delay = 3;
-                //Attempt to pull
-                for (Direction side : EnumUtils.DIRECTIONS) {
-                    if (!isConnectionType(side, ConnectionType.PULL)) {
-                        continue;
-                    }
-                    IItemHandler inventory = getCapForSide(side);
-                    if (inventory != null) {
-                        TransitRequest request = TransitRequest.anyItem(inventory, tier.getPullAmount());
-                        //There's a stack available to insert into the network...
-                        if (!request.isEmpty()) {
-                            TransitResponse response = insert(null, getBlockPos().relative(side), request, getColor(), true, 0);
-                            if (response.isEmpty()) {
-                                //Insert failed; increment the backoff and calculate delay. Note that we cap retries
-                                // at a max of 40 ticks (2 seconds), which would be 4 consecutive retries
-                                delayCount++;
-                                delay = Math.min(2 * SharedConstants.TICKS_PER_SECOND, (int) Math.exp(delayCount));
-                            } else {
-                                //If the insert succeeded, remove the inserted count and try again for another 10 ticks
-                                response.useAll();
-                                delay = MekanismUtils.TICKS_PER_HALF_SECOND;
+            if (hasPullSide) {
+                if (delay > 0) {
+                    //If a delay has been imposed, wait a bit
+                    delay--;
+                } else {
+                    //Reset delay to 3 ticks; if nothing is available to insert OR inserted, we'll try again in 3 ticks
+                    delay = 3;
+                    //Attempt to pull
+                    for (Direction side : EnumUtils.DIRECTIONS) {
+                        if (!isConnectionType(side, ConnectionType.PULL)) {
+                            continue;
+                        }
+                        IItemHandler inventory = getCapForSide(side);
+                        if (inventory != null) {
+                            TransitRequest request = TransitRequest.anyItem(inventory, tier.getPullAmount());
+                            //There's a stack available to insert into the network...
+                            if (!request.isEmpty()) {
+                                TransitResponse response = insert(null, getBlockPos().relative(side), request, getColor(), true, 0);
+                                if (response.isEmpty()) {
+                                    //Insert failed; increment the backoff and calculate delay. Note that we cap retries
+                                    // at a max of 40 ticks (2 seconds), which would be 4 consecutive retries
+                                    delayCount++;
+                                    delay = Math.min(2 * SharedConstants.TICKS_PER_SECOND, (int) Math.exp(delayCount));
+                                } else {
+                                    //If the insert succeeded, remove the inserted count and try again for another 10 ticks
+                                    response.useAll();
+                                    delay = MekanismUtils.TICKS_PER_HALF_SECOND;
+                                }
                             }
                         }
                     }
@@ -177,7 +180,8 @@ public abstract class LogisticalTransporterBase extends Transmitter<IItemHandler
                 long pos = getWorldPositionLong();
                 InventoryNetwork network = getTransmitterNetwork();
                 //Update stack positions
-                IntSet deletes = new IntOpenHashSet();
+                //Note: Lazily allocated only if something actually needs deleting
+                IntSet deletes = null;
                 //Note: Our calls to getTileEntity are not done with a chunkMap as we don't tend to have that many tiles we
                 // are checking at once from here and given this gets called each tick, it would cause unnecessary garbage
                 // collection to occur actually causing the tick time to go up slightly.
@@ -187,7 +191,7 @@ public abstract class LogisticalTransporterBase extends Transmitter<IItemHandler
                     TransporterStack stack = entry.getValue();
                     if (!stack.initiatedPath) {//Initiate any paths and remove things that can't go places
                         if (stack.itemStack.isEmpty() || !recalculate(stackId, stack, Long.MAX_VALUE)) {
-                            deletes.add(stackId);
+                            deletes = addDelete(deletes, stackId);
                             continue;
                         }
                     }
@@ -198,10 +202,10 @@ public abstract class LogisticalTransporterBase extends Transmitter<IItemHandler
                         long prevSet = Long.MAX_VALUE;
                         if (stack.hasPath()) {
                             if (stack.getPath().getLong(0) == pos) { //Necessary for transition reasons, not sure why
-                                deletes.add(stackId);
+                                deletes = addDelete(deletes, stackId);
                                 continue;
                             }
-                            int currentIndex = stack.getPath().indexOf(pos);
+                            int currentIndex = stack.getPathIndex(pos);
                             long next = stack.getPath().getLong(currentIndex - 1);
                             if (next != Long.MAX_VALUE) {
                                 if (!stack.isFinal(this)) {
@@ -209,7 +213,7 @@ public abstract class LogisticalTransporterBase extends Transmitter<IItemHandler
                                     LogisticalTransporterBase transmitter = network.getTransmitter(next);
                                     if (stack.canInsertToTransporter(transmitter, stack.getSide(this), this)) {
                                         transmitter.entityEntering(stack, stack.progress % 100);
-                                        deletes.add(stackId);
+                                        deletes = addDelete(deletes, stackId);
                                         continue;
                                     }
                                     prevSet = next;
@@ -230,7 +234,7 @@ public abstract class LogisticalTransporterBase extends Transmitter<IItemHandler
                                             //Nothing was rejected (it was all accepted); remove the stack from the prediction
                                             // tracker and schedule this stack for deletion. Continue the loop thereafter
                                             TransporterManager.remove(getLevel(), stack);
-                                            deletes.add(stackId);
+                                            deletes = addDelete(deletes, stackId);
                                             continue;
                                         }
                                         //Some portion of the stack got rejected; save the remainder and
@@ -242,7 +246,7 @@ public abstract class LogisticalTransporterBase extends Transmitter<IItemHandler
                             }
                         }
                         if (!recalculate(stackId, stack, prevSet)) {
-                            deletes.add(stackId);
+                            deletes = addDelete(deletes, stackId);
                         } else if (prevSet == Long.MAX_VALUE) {
                             stack.progress = 50;
                         } else {
@@ -279,19 +283,25 @@ public abstract class LogisticalTransporterBase extends Transmitter<IItemHandler
                             }
                         }
                         if (tryRecalculate && !recalculate(stackId, stack, Long.MAX_VALUE)) {
-                            deletes.add(stackId);
+                            deletes = addDelete(deletes, stackId);
                         }
                     }
                 }
 
-                if (!deletes.isEmpty() || !needsSync.isEmpty()) {
-                    //Notify clients, so that we send the information before we start clearing our lists
+                boolean hasDeletes = deletes != null;
+                if (hasDeletes || !needsSync.isEmpty()) {
+                    //Notify clients, so that we send the information before we start clearing our lists. Only build the batch packet when a player is actually tracking this chunk
                     //Note: We have to copy needsSync so that it still has values when we clear the pending sync packets
-                    PacketUtils.sendToAllTracking(PacketTransporterBatch.create(pos, deletes, new Int2ObjectOpenHashMap<>(needsSync)), getTransmitterTile());
+                    if (PacketUtils.hasPlayersTracking((ServerLevel) getLevel(), getBlockPos())) {
+                        PacketUtils.sendToAllTracking(PacketTransporterBatch.create(pos, hasDeletes ? deletes : IntSets.emptySet(),
+                              new Int2ObjectOpenHashMap<>(needsSync)), getTransmitterTile());
+                    }
                     // Now remove any entries from transit that have been deleted
-                    OfInt ofInt = deletes.iterator();
-                    while (ofInt.hasNext()) {
-                        deleteStack(ofInt.nextInt());
+                    if (hasDeletes) {
+                        OfInt ofInt = deletes.iterator();
+                        while (ofInt.hasNext()) {
+                            deleteStack(ofInt.nextInt());
+                        }
                     }
 
                     // Clear the pending sync packets
@@ -429,6 +439,14 @@ public abstract class LogisticalTransporterBase extends Transmitter<IItemHandler
 
     public void addStack(int id, TransporterStack s) {
         transit.put(id, s);
+    }
+
+    private static IntSet addDelete(@Nullable IntSet deletes, int stackId) {
+        if (deletes == null) {
+            deletes = new IntOpenHashSet();
+        }
+        deletes.add(stackId);
+        return deletes;
     }
 
     private boolean recalculate(int stackId, TransporterStack stack, long from) {

@@ -77,9 +77,17 @@ public final class TransporterUtils {
     }
 
     public static float[] getStackPosition(LogisticalTransporterBase transporter, TransporterStack stack, float partial) {
+        float[] ret = new float[3];
+        getStackPosition(transporter, stack, partial, ret);
+        return ret;
+    }
+
+    public static void getStackPosition(LogisticalTransporterBase transporter, TransporterStack stack, float partial, float[] ret) {
         Direction side = stack.getSide(transporter);
         float progress = ((stack.progress + partial) / 100F) - 0.5F;
-        return new float[]{0.5F + side.getStepX() * progress, 0.25F + side.getStepY() * progress, 0.5F + side.getStepZ() * progress};
+        ret[0] = 0.5F + side.getStepX() * progress;
+        ret[1] = 0.25F + side.getStepY() * progress;
+        ret[2] = 0.5F + side.getStepZ() * progress;
     }
 
     public static boolean canInsert(Level level, BlockPos pos, EnumColor color, ItemStack itemStack, Direction side, boolean force) {

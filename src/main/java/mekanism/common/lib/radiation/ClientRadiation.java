@@ -7,6 +7,8 @@ import net.minecraft.world.entity.player.Player;
 
 public class ClientRadiation {
 
+    private static final int MAX_RADIATION_PARTICLES_PER_TICK = 256;
+
     private static RadiationScale clientRadiationScale = RadiationScale.NONE;
     private static double clientEnvironmentalRadiation = RadiationManager.get().baselineRadiation();
     private static double clientMaxMagnitude = RadiationManager.get().baselineRadiation();
@@ -37,7 +39,8 @@ public class ClientRadiation {
         // perhaps also play Geiger counter sound effect, even when not using item (similar to fallout)
         RandomSource randomSource = player.level().getRandom();
         if (clientRadiationScale != RadiationScale.NONE && MekanismConfig.client.radiationParticleCount.get() != 0 && randomSource.nextInt(2) == 0) {
-            int count = randomSource.nextInt(clientRadiationScale.ordinal() * MekanismConfig.client.radiationParticleCount.get());
+            int maxCount = Math.min(MAX_RADIATION_PARTICLES_PER_TICK, clientRadiationScale.ordinal() * MekanismConfig.client.radiationParticleCount.get());
+            int count = randomSource.nextInt(maxCount);
             int radius = MekanismConfig.client.radiationParticleRadius.get();
             for (int i = 0; i < count; i++) {
                 double x = player.getX() + randomSource.nextDouble() * radius * 2 - radius;

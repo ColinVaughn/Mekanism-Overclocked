@@ -36,6 +36,9 @@ public class FluidNetwork extends DynamicBufferedNetwork<IFluidHandler, FluidNet
     @NotNull
     public FluidStack lastFluid = FluidStack.EMPTY;
     private int prevTransferAmount;
+    //Reused across ticks to avoid allocating a new Target (and its backing lists) every tick we emit
+    @Nullable
+    private FluidHandlerTarget reusableTarget;
 
     //TODO: Make fluid storage support storing as longs?
     private int intCapacity;
@@ -151,18 +154,20 @@ public class FluidNetwork extends DynamicBufferedNetwork<IFluidHandler, FluidNet
 
     private int tickEmit(@NotNull FluidStack fluidToSend) {
         Collection<Map<Direction, IFluidHandler>> acceptorValues = acceptorCache.getAcceptorValues();
-        FluidHandlerTarget target = null;
+        FluidHandlerTarget target = reusableTarget;
+        if (target == null) {
+            target = reusableTarget = new FluidHandlerTarget(acceptorValues.size() * 2);
+        } else {
+            target.reset();
+        }
         for (Map<Direction, IFluidHandler> acceptors : acceptorValues) {
             for (IFluidHandler acceptor : acceptors.values()) {
                 if (FluidUtils.canFill(acceptor, fluidToSend)) {
-                    if (target == null) {
-                        //Lazily initialize the target, which allows us to also skip attempting to start emitting
-                        target = new FluidHandlerTarget(acceptorValues.size() * 2);
-                    }
                     target.addHandler(acceptor);
                 }
             }
         }
+        //EmitUtils short-circuits when the target has no handlers
         return EmitUtils.sendToAcceptors(target, fluidToSend.getAmount(), fluidToSend);
     }
 

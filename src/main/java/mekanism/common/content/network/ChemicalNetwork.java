@@ -40,6 +40,9 @@ public class ChemicalNetwork extends DynamicBufferedNetwork<IChemicalHandler, Ch
     private final List<IChemicalTank> chemicalTanks;
     public Holder<Chemical> lastChemical = MekanismAPI.EMPTY_CHEMICAL_HOLDER;
     private long prevTransferAmount;
+    //Reused across ticks to avoid allocating a new Target (and its backing lists) every tick we emit
+    @Nullable
+    private ChemicalHandlerTarget reusableTarget;
 
     public ChemicalNetwork(UUID networkID) {
         super(networkID);
@@ -166,18 +169,20 @@ public class ChemicalNetwork extends DynamicBufferedNetwork<IChemicalHandler, Ch
 
     private long tickEmit(@NotNull ChemicalStack stack) {
         Collection<Map<Direction, IChemicalHandler>> acceptorValues = acceptorCache.getAcceptorValues();
-        ChemicalHandlerTarget target = null;
+        ChemicalHandlerTarget target = reusableTarget;
+        if (target == null) {
+            target = reusableTarget = new ChemicalHandlerTarget(acceptorValues.size() * 2);
+        } else {
+            target.reset();
+        }
         for (Map<Direction, IChemicalHandler> acceptors : acceptorValues) {
             for (IChemicalHandler handler : acceptors.values()) {
                 if (ChemicalUtil.canInsert(handler, stack)) {
-                    if (target == null) {
-                        //Lazily initialize the target, which allows us to also skip attempting to start emitting
-                        target = new ChemicalHandlerTarget(acceptorValues.size() * 2);
-                    }
                     target.addHandler(handler);
                 }
             }
         }
+        //EmitUtils short-circuits when the target has no handlers
         return EmitUtils.sendToAcceptors(target, stack.getAmount(), stack);
     }
 
