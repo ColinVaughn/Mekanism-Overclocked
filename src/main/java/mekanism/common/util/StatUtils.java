@@ -7,12 +7,25 @@ public class StatUtils {
     private StatUtils() {
     }
 
-    private static final RandomSource rand = RandomSource.create();
-    private static final double STIRLING_COEFF = 1 / Math.sqrt(2 * Math.PI);
+    static final RandomSource rand = RandomSource.create();
+    static final double STIRLING_COEFF = 1 / Math.sqrt(2 * Math.PI);
 
     //TODO: Re-evaluate the need for this
     public static int inversePoisson(double mean) {
-        double r = rand.nextDouble() * Math.exp(mean);
+        return inversePoisson(mean, rand.nextDouble());
+    }
+
+    /**
+     * Core of {@link #inversePoisson(double)} with the uniform draw supplied explicitly, so {@link PoissonSampler} and its parity
+     * test can reproduce a known draw.
+     *
+     * @param mean    Poisson mean ({@code >= 0}).
+     * @param uniform Uniform sample in {@code [0, 1)}.
+     *
+     * @return Sampled count, in {@code [0, 3*ceil(mean)]}.
+     */
+    static int inversePoisson(double mean, double uniform) {
+        double r = uniform * Math.exp(mean);
         int m = 0;
         double p = 1;
         double stirlingValue = mean * Math.E;

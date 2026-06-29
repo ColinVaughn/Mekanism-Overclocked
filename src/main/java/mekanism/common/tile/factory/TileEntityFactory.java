@@ -429,8 +429,9 @@ public abstract class TileEntityFactory<RECIPE extends MekanismRecipe<?>> extend
     public void recalculateUpgrades(Upgrade upgrade) {
         super.recalculateUpgrades(upgrade);
         if (upgrade == Upgrade.SPEED) {
-            ticksRequired = MekanismUtils.getTicks(this, BASE_TICKS_REQUIRED);
-            operationsPerTick = MekanismUtils.getOperationsPerTick(this, BASE_TICKS_REQUIRED, 1);
+            double ticksD = MekanismUtils.getTicksD(this, BASE_TICKS_REQUIRED);
+            ticksRequired = MekanismUtils.getTicks(this, BASE_TICKS_REQUIRED, ticksD);
+            operationsPerTick = MekanismUtils.getOperationsPerTick(ticksD, 1);
         }
     }
 

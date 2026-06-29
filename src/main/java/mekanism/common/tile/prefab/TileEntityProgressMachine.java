@@ -71,8 +71,9 @@ public abstract class TileEntityProgressMachine<RECIPE extends MekanismRecipe<?>
     public void recalculateUpgrades(Upgrade upgrade) {
         super.recalculateUpgrades(upgrade);
         if (upgrade == Upgrade.SPEED) {
-            ticksRequired = MekanismUtils.getTicks(this, baseTicksRequired);
-            operationsPerTick = MekanismUtils.getOperationsPerTick(this, baseTicksRequired, 1);
+            double ticksD = MekanismUtils.getTicksD(this, baseTicksRequired);
+            ticksRequired = MekanismUtils.getTicks(this, baseTicksRequired, ticksD);
+            operationsPerTick = MekanismUtils.getOperationsPerTick(ticksD, 1);
         }
     }
 

@@ -111,8 +111,19 @@ public class ChemicalUtil {
     }
 
     public static void emit(Collection<BlockCapabilityCache<IChemicalHandler, @Nullable Direction>> targets, IChemicalTank tank, long maxOutput) {
+        emit(targets, tank, maxOutput, null);
+    }
+
+    /**
+     * Variant of {@link #emit(Collection, IChemicalTank, long)} that reuses the given {@link ChemicalHandlerTarget} (reset before use)
+     * instead of allocating one, letting a caller avoid per-tick allocations.
+     *
+     * @apiNote The reusable target must not be shared across threads or retained between calls.
+     */
+    public static void emit(Collection<BlockCapabilityCache<IChemicalHandler, @Nullable Direction>> targets, IChemicalTank tank, long maxOutput,
+          @Nullable ChemicalHandlerTarget reusableTarget) {
         if (!tank.isEmpty() && maxOutput > 0) {
-            tank.extract(emit(targets, ChemicalStack.EMPTY, tank, maxOutput), Action.EXECUTE, AutomationType.INTERNAL);
+            tank.extract(emit(targets, ChemicalStack.EMPTY, tank, maxOutput, reusableTarget), Action.EXECUTE, AutomationType.INTERNAL);
         }
     }
 
@@ -125,11 +136,11 @@ public class ChemicalUtil {
      * @return the amount of chemical emitted
      */
     public static long emit(Collection<BlockCapabilityCache<IChemicalHandler, @Nullable Direction>> targets, @NotNull ChemicalStack stack) {
-        return emit(targets, stack, null, Long.MAX_VALUE);
+        return emit(targets, stack, null, Long.MAX_VALUE, null);
     }
 
     private static long emit(Collection<BlockCapabilityCache<IChemicalHandler, @Nullable Direction>> targets, @NotNull ChemicalStack stack,
-          @UnknownNullability IChemicalTank tank, long maxOutput) {
+          @UnknownNullability IChemicalTank tank, long maxOutput, @Nullable ChemicalHandlerTarget reusableTarget) {
         if (stack.isEmpty() && tank == null) {
             //Something went wrong in calling this method
             return 0;
@@ -152,13 +163,20 @@ public class ChemicalUtil {
                 }
                 if (canInsert(handler, stack)) {
                     if (target == null) {
-                        target = new ChemicalHandlerTarget(targets.size());
+                        if (reusableTarget == null) {
+                            target = new ChemicalHandlerTarget(targets.size());
+                        } else {
+                            //Reuse the caller-provided target (cleared first) instead of allocating one.
+                            reusableTarget.reset();
+                            target = reusableTarget;
+                        }
                     }
                     target.addHandler(handler);
                 }
             }
         }
-        return EmitUtils.sendToAcceptors(target, stack.getAmount(), stack.copy());
+        //Note: sendToAcceptors only reads the resource (via copyWithAmount), so the stack can be passed directly without a defensive copy
+        return EmitUtils.sendToAcceptors(target, stack.getAmount(), stack);
     }
 
     public static boolean canInsert(IChemicalHandler handler, @NotNull ChemicalStack stack) {

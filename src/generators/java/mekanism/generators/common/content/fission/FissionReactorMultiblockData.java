@@ -27,6 +27,7 @@ import mekanism.common.capabilities.heat.VariableHeatCapacitor;
 import mekanism.common.capabilities.merged.MergedTank;
 import mekanism.common.capabilities.merged.MergedTank.CurrentType;
 import mekanism.common.content.boiler.BoilerMultiblockData;
+import mekanism.common.content.network.distribution.ChemicalHandlerTarget;
 import mekanism.common.integration.computer.ComputerException;
 import mekanism.common.integration.computer.SpecialComputerMethodWrapper.ComputerChemicalTankWrapper;
 import mekanism.common.integration.computer.SpecialComputerMethodWrapper.ComputerHeatCapacitorWrapper;
@@ -53,6 +54,7 @@ import mekanism.generators.common.content.fission.FissionReactorValidator.Formed
 import mekanism.generators.common.tile.fission.TileEntityFissionReactorCasing;
 import mekanism.generators.common.tile.fission.TileEntityFissionReactorPort;
 import net.minecraft.SharedConstants;
+import net.minecraft.core.BlockPos;
 import net.minecraft.core.HolderLookup.Provider;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
@@ -69,6 +71,8 @@ public class FissionReactorMultiblockData extends MultiblockData implements IVal
 
     private static final double INVERSE_INSULATION_COEFFICIENT = 10_000;
     private static final double INVERSE_CONDUCTION_COEFFICIENT = 10;
+    //Constant sum, precomputed instead of re-adding each tick in simulateEnvironment().
+    private static final double ENVIRONMENT_INVERSE_CONDUCTION = HeatAPI.AIR_INVERSE_COEFFICIENT + (INVERSE_INSULATION_COEFFICIENT + INVERSE_CONDUCTION_COEFFICIENT);
 
     private static final double waterConductivity = 0.5;
 
@@ -79,6 +83,8 @@ public class FissionReactorMultiblockData extends MultiblockData implements IVal
     private static final double EXPLOSION_CHANCE = 1D / 512_000;
 
     private final List<AdvancedCapabilityOutputTarget<IChemicalHandler, FissionPortMode>> chemicalOutputTargets = new ArrayList<>();
+    //Reused across the per-tick coolant/waste emits to avoid allocating a target (and its lists) each emit; cleared before each use.
+    private final ChemicalHandlerTarget chemicalEmitTarget = new ChemicalHandlerTarget(6);
     public final Set<FormedAssembly> assemblies = new LinkedHashSet<>();
     private final List<IChemicalTank> inputTanks;
     private final List<IChemicalTank> outputWasteTanks;
@@ -138,11 +144,17 @@ public class FissionReactorMultiblockData extends MultiblockData implements IVal
     private long fuelCapacity;
 
     private AABB hotZone;
+    //Center of the reactor bounds; only changes on (re)formation, cached so the radiation paths don't allocate a BlockPos
+    private BlockPos center;
 
     public float prevCoolantScale;
     private float prevFuelScale;
     public float prevHeatedCoolantScale;
     private float prevWasteScale;
+
+    //Cached serialized assemblies; they only change on formation, so build the ListTag once instead of re-serializing each update packet.
+    @Nullable
+    private ListTag cachedAssemblyTag;
 
     public FissionReactorMultiblockData(TileEntityFissionReactorCasing tile) {
         super(tile);
@@ -176,6 +188,7 @@ public class FissionReactorMultiblockData extends MultiblockData implements IVal
         // update the heat capacity now that we've read
         heatCapacitor.setHeatCapacity(MekanismGeneratorsConfig.generators.fissionCasingHeatCapacity.get() * locations.size(), true);
         hotZone = AABB.encapsulatingFullBlocks(getMinPos().offset(1, 1, 1), getMaxPos().offset(-1, -1, -1));
+        center = getBounds().getCenter();
     }
 
     @Override
@@ -195,10 +208,10 @@ public class FissionReactorMultiblockData extends MultiblockData implements IVal
         handleCoolant();
         if (!chemicalOutputTargets.isEmpty()) {
             if (!heatedCoolantTank.isEmpty()) {
-                ChemicalUtil.emit(getActiveOutputs(chemicalOutputTargets, FissionPortMode.OUTPUT_COOLANT), heatedCoolantTank);
+                ChemicalUtil.emit(getActiveOutputs(chemicalOutputTargets, FissionPortMode.OUTPUT_COOLANT), heatedCoolantTank, heatedCoolantTank.getCapacity(), chemicalEmitTarget);
             }
             if (!wasteTank.isEmpty()) {
-                ChemicalUtil.emit(getActiveOutputs(chemicalOutputTargets, FissionPortMode.OUTPUT_WASTE), wasteTank);
+                ChemicalUtil.emit(getActiveOutputs(chemicalOutputTargets, FissionPortMode.OUTPUT_WASTE), wasteTank, wasteTank.getCapacity(), chemicalEmitTarget);
             }
         }
         // external heat dissipation
@@ -249,9 +262,10 @@ public class FissionReactorMultiblockData extends MultiblockData implements IVal
 
     @Override
     public double simulateEnvironment() {
-        double invConduction = HeatAPI.AIR_INVERSE_COEFFICIENT + (INVERSE_INSULATION_COEFFICIENT + INVERSE_CONDUCTION_COEFFICIENT);
-        double tempToTransfer = (heatCapacitor.getTemperature() - biomeAmbientTemp) / invConduction;
-        heatCapacitor.handleHeat(-tempToTransfer * heatCapacitor.getHeatCapacity());
+        double heatCapacity = heatCapacitor.getHeatCapacity();
+        //getTemperature() is getHeat() / getHeatCapacity(); inline it so we only read the capacity once
+        double tempToTransfer = (heatCapacitor.getHeat() / heatCapacity - biomeAmbientTemp) / ENVIRONMENT_INVERSE_CONDUCTION;
+        heatCapacitor.handleHeat(-tempToTransfer * heatCapacity);
         return Math.max(tempToTransfer, 0);
     }
 
@@ -278,6 +292,8 @@ public class FissionReactorMultiblockData extends MultiblockData implements IVal
                 }
             }
         }
+        //The set of assemblies just changed, so any cached serialized form is stale
+        invalidateCachedAssemblies();
     }
 
     @Override
@@ -293,11 +309,28 @@ public class FissionReactorMultiblockData extends MultiblockData implements IVal
         tag.put(SerializationConstants.CHEMICAL_STORED_ALT, heatedCoolantTank.getStack().saveOptional(provider));
         tag.put(SerializationConstants.CHEMICAL_STORED_ALT_2, wasteTank.getStack().saveOptional(provider));
         writeValves(tag);
-        ListTag list = new ListTag(assemblies.size());
-        for (FormedAssembly assembly : assemblies) {
-            list.add(assembly.write());
+        tag.put(SerializationConstants.ASSEMBLIES, getCachedAssemblyTag());
+    }
+
+    /**
+     * Lazily builds and caches the serialized assemblies list. The returned tag is only read, never mutated, so the same instance is
+     * safe to reuse each tick; it is invalidated via {@link #invalidateCachedAssemblies()} when the assemblies change.
+     */
+    private ListTag getCachedAssemblyTag() {
+        ListTag cached = cachedAssemblyTag;
+        if (cached == null) {
+            cached = new ListTag(assemblies.size());
+            for (FormedAssembly assembly : assemblies) {
+                cached.add(assembly.write());
+            }
+            cachedAssemblyTag = cached;
         }
-        tag.put(SerializationConstants.ASSEMBLIES, list);
+        return cached;
+    }
+
+    /** Invalidates the cached serialized assemblies so it is rebuilt on the next update packet; call when {@link #assemblies} changes. */
+    void invalidateCachedAssemblies() {
+        cachedAssemblyTag = null;
     }
 
     private void handleDamage(Level world) {
@@ -349,7 +382,7 @@ public class FissionReactorMultiblockData extends MultiblockData implements IVal
                                    getTankRadioactivityAndDump(coolantTank.getChemicalTank()) + getTankRadioactivityAndDump(heatedCoolantTank);
                 radiation *= MekanismGeneratorsConfig.generators.fissionMeltdownRadiationMultiplier.get();
                 //When the meltdown actually happens, release radiation into the atmosphere
-                IRadiationManager.INSTANCE.radiate(world, getBounds().getCenter(), radiation);
+                IRadiationManager.INSTANCE.radiate(world, center, radiation);
             }
             //Dump the heated coolant as "loss" that didn't survive the meltdown
             heatedCoolantTank.setEmpty();
@@ -483,14 +516,18 @@ public class FissionReactorMultiblockData extends MultiblockData implements IVal
         if (newWaste > 0) {
             partialWaste %= 1;
             long leftoverWaste = Math.max(0, newWaste - wasteTank.getNeeded());
-            ChemicalStack wasteToAdd = MekanismChemicals.NUCLEAR_WASTE.asStack(newWaste);
-            wasteTank.insert(wasteToAdd, Action.EXECUTE, AutomationType.INTERNAL);
+            //Grow the existing stack in place to avoid allocating a ChemicalStack each tick; insert only seeds the type when the tank is empty.
+            if (wasteTank.isEmpty()) {
+                wasteTank.insert(MekanismChemicals.NUCLEAR_WASTE.asStack(newWaste), Action.EXECUTE, AutomationType.INTERNAL);
+            } else {
+                wasteTank.growStack(newWaste, Action.EXECUTE);
+            }
             if (leftoverWaste > 0 && RadiationManager.isGlobalRadiationEnabled()) {
                 //Check if radiation is enabled in order to allow for short-circuiting when it will NO-OP further down the line anyway
                 //Note: We query the radioactivity from the chemical instead of the stack so that we don't multiply it by the stack's size
-                double wasteRadioactivity = wasteToAdd.getChemical().getRadioactivity();
+                double wasteRadioactivity = MekanismChemicals.NUCLEAR_WASTE.get().getRadioactivity();
                 if (wasteRadioactivity > 0) {
-                    IRadiationManager.INSTANCE.radiate(world, getBounds().getCenter(), leftoverWaste * wasteRadioactivity);
+                    IRadiationManager.INSTANCE.radiate(world, center, leftoverWaste * wasteRadioactivity);
                 }
             }
         }
@@ -508,7 +545,7 @@ public class FissionReactorMultiblockData extends MultiblockData implements IVal
             if (magnitude <= IRadiationManager.INSTANCE.baselineRadiation()) {
                 return;
             }
-            List<LivingEntity> entitiesToRadiate = getLevel().getEntitiesOfClass(LivingEntity.class, hotZone);
+            List<LivingEntity> entitiesToRadiate = world.getEntitiesOfClass(LivingEntity.class, hotZone);
             if (!entitiesToRadiate.isEmpty()) {
                 IRadiationManager radiationManager = IRadiationManager.INSTANCE;
                 for (LivingEntity entity : entitiesToRadiate) {

@@ -213,9 +213,7 @@ public class TileComponentUpgrade implements ITileComponent, ISpecificContainerT
     public void deserialize(CompoundTag upgradeNBT, HolderLookup.Provider provider) {
         upgrades.clear();
         upgrades.putAll(Upgrade.buildMap(upgradeNBT));
-        for (Upgrade upgrade : getSupportedTypes()) {
-            tile.recalculateUpgrades(upgrade);
-        }
+        tile.recalculateUpgrades();
         //Load the inventory
         ContainerType.ITEM.readFrom(provider, upgradeNBT, getSlots());
     }

@@ -112,6 +112,8 @@ public class FissionReactorValidator extends CuboidStructureValidator<FissionRea
 
         structure.setAssemblies(assemblyCount);
         structure.surfaceArea = surfaceArea;
+        //We just (re)built the assemblies set, so drop any stale cached serialized form
+        structure.invalidateCachedAssemblies();
 
         return FormationResult.SUCCESS;
     }

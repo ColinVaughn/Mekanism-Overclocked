@@ -173,7 +173,11 @@ public class MultiblockCache<T extends MultiblockData> implements IMekanismInven
 
             @Override
             public void sync(IExtendedFluidTank cache, IExtendedFluidTank data) {
-                cache.setStack(data.getFluid());
+                //Skip unchanged tanks: setStack copies, and the cache's onContentsChanged is a no-op, so there's no side effect.
+                FluidStack dataStack = data.getFluid();
+                if (!FluidStack.matches(cache.getFluid(), dataStack)) {
+                    cache.setStack(dataStack);
+                }
             }
         };
 
@@ -190,7 +194,11 @@ public class MultiblockCache<T extends MultiblockData> implements IMekanismInven
 
             @Override
             public void sync(IChemicalTank cache, IChemicalTank data) {
-                cache.setStack(data.getStack());
+                //Skip unchanged tanks (see FLUID#sync); equals compares both chemical and amount.
+                ChemicalStack dataStack = data.getStack();
+                if (!cache.getStack().equals(dataStack)) {
+                    cache.setStack(dataStack);
+                }
             }
 
             @Override//TODO - 1.22: remove backcompat

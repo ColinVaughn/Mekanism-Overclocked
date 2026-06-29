@@ -94,6 +94,9 @@ public class MultiblockData implements IMekanismInventory, IMekanismFluidHandler
     protected final List<IEnergyContainer> energyContainers = new ArrayList<>();
     protected final List<IHeatCapacitor> heatCapacitors = new ArrayList<>();
 
+    //Reusable scratch list for getActiveOutputs(); server-thread only, consumed by the caller before the next call.
+    private final List<Object> activeOutputScratch = new ArrayList<>();
+
     private final BiPredicate<Object, @NotNull AutomationType> formedBiPred = (t, automationType) -> isFormed();
     private final BiPredicate<Object, @NotNull AutomationType> notExternalFormedBiPred = (t, automationType) -> automationType != AutomationType.EXTERNAL && isFormed();
 
@@ -490,15 +493,17 @@ public class MultiblockData implements IMekanismInventory, IMekanismFluidHandler
         return getActiveOutputs(outputs, null);
     }
 
+    @SuppressWarnings("unchecked")
     protected <CACHE, DATA> List<CACHE> getActiveOutputs(List<? extends OutputTarget<CACHE, DATA>> outputs, DATA data) {
-        //TODO: Try to somehow cache which ones can currently output?
-        List<CACHE> targets = new ArrayList<>(outputs.size());
+        //Reuse a scratch list instead of allocating each call; safe as the caller consumes it before the next call (single-threaded).
+        List<Object> targets = activeOutputScratch;
+        targets.clear();
         for (OutputTarget<CACHE, DATA> target : outputs) {
             if (target.canOutput(data)) {
                 targets.add(target.cache());
             }
         }
-        return targets;
+        return (List<CACHE>) targets;
     }
 
     public record EnergyOutputTarget(BlockEnergyCapabilityCache cache, BooleanSupplier isActive) implements OutputTarget<BlockEnergyCapabilityCache, Void> {

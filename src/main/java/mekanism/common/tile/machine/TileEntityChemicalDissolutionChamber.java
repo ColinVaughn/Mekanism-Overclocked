@@ -50,7 +50,7 @@ import mekanism.common.registries.MekanismBlocks;
 import mekanism.common.tile.component.TileComponentEjector;
 import mekanism.common.tile.prefab.TileEntityProgressMachine;
 import mekanism.common.util.MekanismUtils;
-import mekanism.common.util.StatUtils;
+import mekanism.common.util.PoissonSampler;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.HolderLookup;
@@ -80,6 +80,7 @@ public class TileEntityChemicalDissolutionChamber extends TileEntityProgressMach
     public IChemicalTank injectTank;
     public IChemicalTank outputTank;
     private final ChemicalUsageMultiplier injectUsageMultiplier;
+    private final PoissonSampler injectSampler = new PoissonSampler();
     private double injectUsage = 1;
     private long usedSoFar;
 
@@ -113,7 +114,7 @@ public class TileEntityChemicalDissolutionChamber extends TileEntityProgressMach
 
         //Note: Statistical mechanics works best by just using the mean gas usage we want to target
         // rather than adjusting the mean each time to try and reach a given target
-        injectUsageMultiplier = (usedSoFar, operatingTicks) -> StatUtils.inversePoisson(injectUsage);
+        injectUsageMultiplier = (usedSoFar, operatingTicks) -> injectSampler.sample(injectUsage);
     }
 
     @NotNull

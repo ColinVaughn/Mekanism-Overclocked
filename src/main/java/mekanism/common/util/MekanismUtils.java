@@ -310,7 +310,25 @@ public final class MekanismUtils {
      */
     public static int getTicks(IUpgradeTile tile, int def) {
         if (tile.supportsUpgrades()) {
-            return Math.max(1, MathUtils.clampToInt(getTicksD(tile, def)));
+            return getTicks(tile, def, getTicksD(tile, def));
+        }
+        return def;
+    }
+
+    /**
+     * Variant of {@link #getTicks(IUpgradeTile, int)} that reuses an already-computed {@link #getTicksD(IUpgradeTile, int)} result so
+     * a caller that also needs the raw {@code ticksD} (e.g. for {@link #getOperationsPerTick(double, int)}) does not pay for the
+     * {@link Math#pow} twice. Bit-for-bit identical to {@link #getTicks(IUpgradeTile, int)} when {@code ticksD == getTicksD(tile, def)}.
+     *
+     * @param tile   - tile containing upgrades
+     * @param def    - the original, default ticks required
+     * @param ticksD - precomputed {@link #getTicksD(IUpgradeTile, int)} for the same {@code tile} and {@code def}
+     *
+     * @return required operating ticks
+     */
+    public static int getTicks(IUpgradeTile tile, int def, double ticksD) {
+        if (tile.supportsUpgrades()) {
+            return Math.max(1, MathUtils.clampToInt(ticksD));
         }
         return def;
     }
@@ -337,7 +355,19 @@ public final class MekanismUtils {
      * @return max operations to do in one tick. If speed is not < 1 tick return the default
      */
     public static int getOperationsPerTick(IUpgradeTile tile, int defTicks, int defaultOperations) {
-        double ticksD = getTicksD(tile, defTicks);
+        return getOperationsPerTick(getTicksD(tile, defTicks), defaultOperations);
+    }
+
+    /**
+     * Variant of {@link #getOperationsPerTick(IUpgradeTile, int, int)} that reuses an already-computed
+     * {@link #getTicksD(IUpgradeTile, int)} result. Bit-for-bit identical for the same {@code ticksD}.
+     *
+     * @param ticksD            - precomputed {@link #getTicksD(IUpgradeTile, int)}
+     * @param defaultOperations - the original, default operations (usually 1)
+     *
+     * @return max operations to do in one tick. If speed is not < 1 tick return the default
+     */
+    public static int getOperationsPerTick(double ticksD, int defaultOperations) {
         if (ticksD >= 1) {
             return defaultOperations;
         }

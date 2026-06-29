@@ -51,7 +51,7 @@ import mekanism.common.upgrade.AdvancedMachineUpgradeData;
 import mekanism.common.upgrade.IUpgradeData;
 import mekanism.common.util.InventoryUtils;
 import mekanism.common.util.MekanismUtils;
-import mekanism.common.util.StatUtils;
+import mekanism.common.util.PoissonSampler;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
 import net.minecraft.core.HolderLookup;
@@ -88,6 +88,7 @@ public class TileEntityItemStackChemicalToItemStackFactory extends TileEntityIte
                                                                                         "getChemicalFilledPercentage"}, docPlaceholder = "chemical tank")
     IChemicalTank chemicalTank;
     private final ChemicalUsageMultiplier chemicalUsageMultiplier;
+    private final PoissonSampler chemicalSampler = new PoissonSampler();
     private final long[] usedSoFar;
     private double chemicalPerTickMeanMultiplier = 1;
     private long baseTotalUsage;
@@ -105,7 +106,7 @@ public class TileEntityItemStackChemicalToItemStackFactory extends TileEntityIte
         if (useStatisticalMechanics()) {
             //Note: Statistical mechanics works best by just using the mean gas usage we want to target
             // rather than adjusting the mean each time to try and reach a given target
-            chemicalUsageMultiplier = (usedSoFar, operatingTicks) -> StatUtils.inversePoisson(chemicalPerTickMeanMultiplier);
+            chemicalUsageMultiplier = (usedSoFar, operatingTicks) -> chemicalSampler.sample(chemicalPerTickMeanMultiplier);
         } else {
             chemicalUsageMultiplier = ChemicalUsageMultiplier.constantUse(() -> baseTotalUsage, this::getTicksRequired);
         }

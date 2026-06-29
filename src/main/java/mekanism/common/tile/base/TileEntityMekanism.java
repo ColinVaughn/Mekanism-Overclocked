@@ -176,6 +176,8 @@ public abstract class TileEntityMekanism extends CapabilityTileEntity implements
     private boolean canBeUpgraded;
     private boolean isDirectional;
     private boolean isActivatable;
+    //True while the no-arg recalculateUpgrades() runs, so the per-type form defers its energy-container update to a single pass after.
+    private boolean recalculatingAllUpgrades;
     private AttributeStateActive activeAttribute;
     private boolean hasBounding;
     private boolean hasSecurity;
@@ -831,12 +833,8 @@ public abstract class TileEntityMekanism extends CapabilityTileEntity implements
         for (ITileComponent component : components) {
             component.applyImplicitComponents(input);
         }
-        if (supportsUpgrades()) {
-            //Recalculate upgrades before setting types so that we don't clamp the stored energy
-            for (Upgrade upgrade : getSupportedUpgrade()) {
-                recalculateUpgrades(upgrade);
-            }
-        }
+        //Recalculate upgrades before setting types so that we don't clamp the stored energy (no-op when unsupported or un-upgraded)
+        recalculateUpgrades();
 
         for (ContainerType<?, ?, ?> type : ContainerType.TYPES) {
             if (persistsToItem(type)) {
@@ -1184,8 +1182,42 @@ public abstract class TileEntityMekanism extends CapabilityTileEntity implements
         return upgradeComponent;
     }
 
+    /**
+     * Recomputes all upgrade-derived values in one pass, for load/placement. Equivalent to {@link #recalculateUpgrades(Upgrade)} per
+     * supported upgrade, but updates each energy container once rather than once per energy-affecting type. No-ops when no upgrades
+     * are installed, since every cached value then already equals its construction-time default.
+     */
+    public void recalculateUpgrades() {
+        if (!supportsUpgrades()) {
+            return;
+        }
+        TileComponentUpgrade component = getComponent();
+        if (component.getInstalledTypes().isEmpty()) {
+            return;
+        }
+        recalculatingAllUpgrades = true;
+        try {
+            for (Upgrade upgrade : component.getSupportedTypes()) {
+                recalculateUpgrades(upgrade);
+            }
+        } finally {
+            recalculatingAllUpgrades = false;
+        }
+        //Energy was skipped in the loop above; update each container once now that all upgrades are applied.
+        for (IEnergyContainer energyContainer : getEnergyContainers(null)) {
+            if (energyContainer instanceof MachineEnergyContainer<?> machineEnergy) {
+                machineEnergy.updateMaxEnergy();
+                machineEnergy.updateEnergyPerTick();
+            }
+        }
+    }
+
     @Override
     public void recalculateUpgrades(Upgrade upgrade) {
+        if (recalculatingAllUpgrades) {
+            //Deferred to the single pass in the no-arg recalculateUpgrades().
+            return;
+        }
         if (upgrade == Upgrade.SPEED) {
             for (IEnergyContainer energyContainer : getEnergyContainers(null)) {
                 if (energyContainer instanceof MachineEnergyContainer<?> machineEnergy) {

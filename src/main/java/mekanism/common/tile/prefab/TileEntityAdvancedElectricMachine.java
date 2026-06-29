@@ -44,7 +44,7 @@ import mekanism.common.recipe.lookup.IRecipeLookupHandler.ConstantUsageRecipeLoo
 import mekanism.common.tile.component.TileComponentEjector;
 import mekanism.common.upgrade.AdvancedMachineUpgradeData;
 import mekanism.common.util.MekanismUtils;
-import mekanism.common.util.StatUtils;
+import mekanism.common.util.PoissonSampler;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
@@ -71,6 +71,7 @@ public abstract class TileEntityAdvancedElectricMachine extends TileEntityProgre
     public static final long MAX_GAS = 210;
 
     private final ChemicalUsageMultiplier gasUsageMultiplier;
+    private final PoissonSampler gasSampler = new PoissonSampler();
     private double gasPerTickMeanMultiplier = 1;
     private long baseTotalUsage;
     private long usedSoFar;
@@ -113,7 +114,7 @@ public abstract class TileEntityAdvancedElectricMachine extends TileEntityProgre
         if (useStatisticalMechanics()) {
             //Note: Statistical mechanics works best by just using the mean gas usage we want to target
             // rather than adjusting the mean each time to try and reach a given target
-            gasUsageMultiplier = (usedSoFar, operatingTicks) -> StatUtils.inversePoisson(gasPerTickMeanMultiplier);
+            gasUsageMultiplier = (usedSoFar, operatingTicks) -> gasSampler.sample(gasPerTickMeanMultiplier);
         } else {
             gasUsageMultiplier = ChemicalUsageMultiplier.constantUse(() -> baseTotalUsage, this::getTicksRequired);
         }
