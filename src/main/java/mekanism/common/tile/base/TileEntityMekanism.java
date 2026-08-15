@@ -1186,6 +1186,13 @@ public abstract class TileEntityMekanism extends CapabilityTileEntity implements
      * Recomputes all upgrade-derived values in one pass, for load/placement. Equivalent to {@link #recalculateUpgrades(Upgrade)} per
      * supported upgrade, but updates each energy container once rather than once per energy-affecting type. No-ops when no upgrades
      * are installed, since every cached value then already equals its construction-time default.
+     *
+     * @implNote The consolidated energy pass is gated on an energy-affecting upgrade actually being supported, because
+     * {@link #recalculateUpgrades(Upgrade)} only ever touches energy containers for {@link Upgrade#SPEED}/{@link Upgrade#ENERGY}. Resolving
+     * them for a tile that supports neither would query containers that tile never needed, and that is not merely wasted work: this runs from
+     * {@link TileComponentUpgrade#deserialize} while the block entity's level is still unset, and a holder whose containers live elsewhere
+     * (the quantum entangloporter's are owned by its frequency) can fall back to {@link #isRemote()} when it has no frequency resolved yet,
+     * which requires a non-null level. Throwing here makes vanilla discard the whole block entity on load, silently resetting every setting.
      */
     public void recalculateUpgrades() {
         if (!supportsUpgrades()) {
@@ -1195,19 +1202,22 @@ public abstract class TileEntityMekanism extends CapabilityTileEntity implements
         if (component.getInstalledTypes().isEmpty()) {
             return;
         }
+        Set<Upgrade> supportedTypes = component.getSupportedTypes();
         recalculatingAllUpgrades = true;
         try {
-            for (Upgrade upgrade : component.getSupportedTypes()) {
+            for (Upgrade upgrade : supportedTypes) {
                 recalculateUpgrades(upgrade);
             }
         } finally {
             recalculatingAllUpgrades = false;
         }
-        //Energy was skipped in the loop above; update each container once now that all upgrades are applied.
-        for (IEnergyContainer energyContainer : getEnergyContainers(null)) {
-            if (energyContainer instanceof MachineEnergyContainer<?> machineEnergy) {
-                machineEnergy.updateMaxEnergy();
-                machineEnergy.updateEnergyPerTick();
+        if (supportedTypes.contains(Upgrade.SPEED) || supportedTypes.contains(Upgrade.ENERGY)) {
+            //Energy was skipped in the loop above; update each container once now that all upgrades are applied.
+            for (IEnergyContainer energyContainer : getEnergyContainers(null)) {
+                if (energyContainer instanceof MachineEnergyContainer<?> machineEnergy) {
+                    machineEnergy.updateMaxEnergy();
+                    machineEnergy.updateEnergyPerTick();
+                }
             }
         }
     }
