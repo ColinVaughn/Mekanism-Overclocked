@@ -2,6 +2,7 @@ package mekanism.common.content.gear.mekasuit;
 
 import java.util.function.Consumer;
 import mekanism.api.annotations.ParametersAreNotNullByDefault;
+import mekanism.api.energy.IEnergyContainer;
 import mekanism.api.gear.ICustomModule;
 import mekanism.api.gear.IHUDElement;
 import mekanism.api.gear.IModule;
@@ -86,15 +87,23 @@ public record ModuleGravitationalModulatingUnit(SprintBoost speedBoost) implemen
     public void tickServer(IModule<ModuleGravitationalModulatingUnit> module, IModuleContainer moduleContainer, ItemStack stack, Player player) {
         //If the player is actively flying (not just allowed to), they are using the grav unit, apply movement boost if active, and use energy
         // Note: If they don't have enough energy to use the grav unit, don't try to process the player, and assume another mod is providing flight
-        if (shouldProcess(player) && module.hasEnoughEnergy(stack, MekanismConfig.gear.mekaSuitEnergyUsageGravitationalModulation)) {
-            float boost = speedBoost.getBoost();
-            if (boost > 0 && Mekanism.keyMap.has(player.getUUID(), KeySync.BOOST) && module.hasEnoughEnergy(stack, BOOST_USAGE)) {
-                player.moveRelative(boost, BOOST_VEC);
-                module.useEnergy(player, stack, BOOST_USAGE.getAsLong());
-                gravUnitGameEvent(player, MekanismGameEvents.GRAVITY_MODULATE_BOOSTED);
-            } else {
-                module.useEnergy(player, stack, MekanismConfig.gear.mekaSuitEnergyUsageGravitationalModulation.get());
-                gravUnitGameEvent(player, MekanismGameEvents.GRAVITY_MODULATE);
+        if (shouldProcess(player)) {
+            //Resolve the energy container once for the 2-3 energy interactions this tick (hasEnoughEnergy semantics:
+            // no energy cost, or at least the required amount stored)
+            long usage = MekanismConfig.gear.mekaSuitEnergyUsageGravitationalModulation.get();
+            IEnergyContainer energyContainer = module.getEnergyContainer(stack);
+            if (usage == 0L || (energyContainer != null && energyContainer.getEnergy() >= usage)) {
+                float boost = speedBoost.getBoost();
+                long boostUsage = BOOST_USAGE.getAsLong();
+                if (boost > 0 && Mekanism.keyMap.has(player.getUUID(), KeySync.BOOST)
+                    && (boostUsage == 0L || (energyContainer != null && energyContainer.getEnergy() >= boostUsage))) {
+                    player.moveRelative(boost, BOOST_VEC);
+                    module.useEnergy(player, energyContainer, boostUsage, true);
+                    gravUnitGameEvent(player, MekanismGameEvents.GRAVITY_MODULATE_BOOSTED);
+                } else {
+                    module.useEnergy(player, energyContainer, usage, true);
+                    gravUnitGameEvent(player, MekanismGameEvents.GRAVITY_MODULATE);
+                }
             }
         }
     }

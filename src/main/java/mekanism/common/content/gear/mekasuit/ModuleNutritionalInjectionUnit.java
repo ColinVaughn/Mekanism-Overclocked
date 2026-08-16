@@ -28,8 +28,11 @@ public class ModuleNutritionalInjectionUnit implements ICustomModule<ModuleNutri
 
     @Override
     public void tickServer(IModule<ModuleNutritionalInjectionUnit> module, IModuleContainer moduleContainer, ItemStack stack, Player player) {
-        long usage = MekanismConfig.gear.mekaSuitEnergyUsageNutritionalInjection.get();
-        if (MekanismUtils.isPlayingMode(player) && player.canEat(false)) {
+        //Hunger changes slowly and feeding is quantized to whole food points, so only check every 10 ticks
+        // [THROTTLE - feeding happens <=0.5s after becoming hungry] instead of resolving a fluid handler and
+        // probing paste every tick while below full hunger (the usual state)
+        if (player.tickCount % 10 == 0 && MekanismUtils.isPlayingMode(player) && player.canEat(false)) {
+            long usage = MekanismConfig.gear.mekaSuitEnergyUsageNutritionalInjection.get();
             //Check if we can use a single iteration of it
             IFluidHandlerItem handler = Capabilities.FLUID.getCapability(stack);
             if (handler != null) {

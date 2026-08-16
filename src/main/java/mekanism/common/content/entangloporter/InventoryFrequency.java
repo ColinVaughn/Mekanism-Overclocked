@@ -52,10 +52,8 @@ import mekanism.common.lib.transmitter.TransmissionType;
 import mekanism.common.tile.TileEntityQuantumEntangloporter;
 import mekanism.common.tile.component.config.ConfigInfo;
 import mekanism.common.tile.component.config.DataType;
-import mekanism.common.util.ChemicalUtil;
 import mekanism.common.util.EmitUtils;
 import mekanism.common.util.EnumUtils;
-import mekanism.common.util.FluidUtils;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.UUIDUtil;
@@ -71,6 +69,7 @@ import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.neoforged.neoforge.fluids.FluidStack;
 import net.neoforged.neoforge.fluids.capability.IFluidHandler;
+import net.neoforged.neoforge.fluids.capability.IFluidHandler.FluidAction;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
@@ -223,12 +222,22 @@ public class InventoryFrequency extends Frequency implements IMekanismInventory,
         return changedData;
     }
 
+    //Reused across ticks (prepared before and cleared after each use) to avoid allocating targets and collections per eject tick
+    private final Map<TransmissionType, Consumer<?>> reusableTypesToEject = new EnumMap<>(TransmissionType.class);
+    private final List<Runnable> reusableTransferHandlers = new ArrayList<>(EnumUtils.TRANSMISSION_TYPES.length - 2);
+    @Nullable
+    private SendingEnergyAcceptorTarget energyEjectTarget;
+    @Nullable
+    private SendingFluidHandlerTarget fluidEjectTarget;
+    @Nullable
+    private SendingChemicalHandlerTarget chemicalEjectTarget;
+
     public void handleEject(long gameTime) {
         if (isValid() && !activeQEs.isEmpty() && lastEject != gameTime) {
             lastEject = gameTime;
-            Map<TransmissionType, Consumer<?>> typesToEject = new EnumMap<>(TransmissionType.class);
+            Map<TransmissionType, Consumer<?>> typesToEject = reusableTypesToEject;
             //All but heat and item
-            List<Runnable> transferHandlers = new ArrayList<>(EnumUtils.TRANSMISSION_TYPES.length - 2);
+            List<Runnable> transferHandlers = reusableTransferHandlers;
             int expected = 6 * activeQEs.size();
             addEnergyTransferHandler(typesToEject, transferHandlers, expected);
             addFluidTransferHandler(typesToEject, transferHandlers, expected);
@@ -266,6 +275,8 @@ public class InventoryFrequency extends Frequency implements IMekanismInventory,
                 for (Runnable transferHandler : transferHandlers) {
                     transferHandler.run();
                 }
+                typesToEject.clear();
+                transferHandlers.clear();
             }
         }
     }
@@ -280,39 +291,52 @@ public class InventoryFrequency extends Frequency implements IMekanismInventory,
     private void addEnergyTransferHandler(Map<TransmissionType, Consumer<?>> typesToEject, List<Runnable> transferHandlers, int expected) {
         long toSend = storedEnergy.extract(storedEnergy.getMaxEnergy(), Action.SIMULATE, AutomationType.INTERNAL);
         if (toSend > 0L) {
-            SendingEnergyAcceptorTarget target = new SendingEnergyAcceptorTarget(expected, storedEnergy, toSend);
-            typesToEject.put(TransmissionType.ENERGY, target);
-            transferHandlers.add(target);
+            if (energyEjectTarget == null) {
+                energyEjectTarget = new SendingEnergyAcceptorTarget(expected, storedEnergy);
+            }
+            energyEjectTarget.prepare(toSend);
+            typesToEject.put(TransmissionType.ENERGY, energyEjectTarget);
+            transferHandlers.add(energyEjectTarget);
         }
     }
 
     private void addFluidTransferHandler(Map<TransmissionType, Consumer<?>> typesToEject, List<Runnable> transferHandlers, int expected) {
         FluidStack fluidToSend = storedFluid.extract(storedFluid.getCapacity(), Action.SIMULATE, AutomationType.INTERNAL);
         if (!fluidToSend.isEmpty()) {
-            SendingFluidHandlerTarget target = new SendingFluidHandlerTarget(fluidToSend, expected, storedFluid);
-            typesToEject.put(TransmissionType.FLUID, target);
-            transferHandlers.add(target);
+            if (fluidEjectTarget == null) {
+                fluidEjectTarget = new SendingFluidHandlerTarget(expected, storedFluid);
+            }
+            fluidEjectTarget.prepare(fluidToSend);
+            typesToEject.put(TransmissionType.FLUID, fluidEjectTarget);
+            transferHandlers.add(fluidEjectTarget);
         }
     }
 
     private void addChemicalTransferHandler(Map<TransmissionType, Consumer<?>> typesToEject, List<Runnable> transferHandlers, int expected) {
         ChemicalStack toSend = storedChemical.extract(storedChemical.getCapacity(), Action.SIMULATE, AutomationType.INTERNAL);
         if (!toSend.isEmpty()) {
-            SendingChemicalHandlerTarget target = new SendingChemicalHandlerTarget(toSend, expected, storedChemical);
-            typesToEject.put(TransmissionType.CHEMICAL, target);
-            transferHandlers.add(target);
+            if (chemicalEjectTarget == null) {
+                chemicalEjectTarget = new SendingChemicalHandlerTarget(expected, storedChemical);
+            }
+            chemicalEjectTarget.prepare(toSend);
+            typesToEject.put(TransmissionType.CHEMICAL, chemicalEjectTarget);
+            transferHandlers.add(chemicalEjectTarget);
         }
     }
 
     private static class SendingEnergyAcceptorTarget extends EnergyAcceptorTarget implements Runnable, Consumer<IStrictEnergyHandler> {
 
         private final IEnergyContainer storedEnergy;
-        private final long toSend;
+        private long toSend;
 
-        public SendingEnergyAcceptorTarget(int expectedSize, IEnergyContainer storedEnergy, long toSend) {
+        public SendingEnergyAcceptorTarget(int expectedSize, IEnergyContainer storedEnergy) {
             super(expectedSize);
             this.storedEnergy = storedEnergy;
+        }
+
+        public void prepare(long toSend) {
             this.toSend = toSend;
+            reset();
         }
 
         @Override
@@ -330,13 +354,20 @@ public class InventoryFrequency extends Frequency implements IMekanismInventory,
 
     private static class SendingFluidHandlerTarget extends FluidHandlerTarget implements Runnable, Consumer<IFluidHandler> {
 
-        private final FluidStack toSend;
         private final IExtendedFluidTank storedFluid;
+        private FluidStack toSend = FluidStack.EMPTY;
+        //Probe stack handed to simulated fills; rebuilt if a misbehaving handler mutates it (see FluidNetwork#tickEmit)
+        private FluidStack probe = FluidStack.EMPTY;
 
-        public SendingFluidHandlerTarget(@NotNull FluidStack toSend, int expectedSize, IExtendedFluidTank storedFluid) {
+        public SendingFluidHandlerTarget(int expectedSize, IExtendedFluidTank storedFluid) {
             super(expectedSize);
-            this.toSend = toSend;
             this.storedFluid = storedFluid;
+        }
+
+        public void prepare(@NotNull FluidStack toSend) {
+            this.toSend = toSend;
+            this.probe = toSend.copy();
+            reset();
         }
 
         @Override
@@ -348,21 +379,30 @@ public class InventoryFrequency extends Frequency implements IMekanismInventory,
 
         @Override
         public void accept(IFluidHandler handler) {
-            if (FluidUtils.canFill(handler, toSend)) {
-                addHandler(handler);
+            int filled = handler.fill(probe, FluidAction.SIMULATE);
+            if (filled > 0) {
+                //Seed with the pre-simulated amount so the emit pass doesn't re-simulate this handler
+                addHandler(handler, filled);
+            }
+            if (probe.getAmount() != toSend.getAmount() || !FluidStack.isSameFluidSameComponents(probe, toSend)) {
+                probe = toSend.copy();
             }
         }
     }
 
     private static class SendingChemicalHandlerTarget extends ChemicalHandlerTarget implements Runnable, Consumer<IChemicalHandler> {
 
-        private final ChemicalStack toSend;
         private final IChemicalTank storedChemical;
+        private ChemicalStack toSend = ChemicalStack.EMPTY;
 
-        public SendingChemicalHandlerTarget(ChemicalStack toSend, int expectedSize, IChemicalTank storedChemical) {
+        public SendingChemicalHandlerTarget(int expectedSize, IChemicalTank storedChemical) {
             super(expectedSize);
-            this.toSend = toSend;
             this.storedChemical = storedChemical;
+        }
+
+        public void prepare(ChemicalStack toSend) {
+            this.toSend = toSend;
+            reset();
         }
 
         @Override
@@ -374,8 +414,10 @@ public class InventoryFrequency extends Frequency implements IMekanismInventory,
 
         @Override
         public void accept(IChemicalHandler handler) {
-            if (ChemicalUtil.canInsert(handler, toSend)) {
-                addHandler(handler);
+            long remainder = handler.insertChemical(toSend, Action.SIMULATE).getAmount();
+            if (remainder < toSend.getAmount()) {
+                //Seed with the pre-simulated amount so the emit pass doesn't re-simulate this handler
+                addHandler(handler, toSend.getAmount() - remainder);
             }
         }
     }

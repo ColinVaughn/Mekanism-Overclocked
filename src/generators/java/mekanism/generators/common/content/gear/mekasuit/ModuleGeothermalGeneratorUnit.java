@@ -46,6 +46,11 @@ public class ModuleGeothermalGeneratorUnit implements ICustomModule<ModuleGeothe
 
     @Override
     public void tickServer(IModule<ModuleGeothermalGeneratorUnit> module, IModuleContainer moduleContainer, ItemStack stack, Player player) {
+        //Vanilla already tracks per-entity fluid contact; on dry land (and not burning) there is nothing to
+        // generate from, so skip the fluid scan and even resolving the energy container
+        if (!player.isInFluidType() && !player.isOnFire()) {
+            return;
+        }
         IEnergyContainer energyContainer = module.getEnergyContainer(stack);
         if (energyContainer != null && energyContainer.getNeeded() > 0L) {
             double highestScaledDegrees = 0;

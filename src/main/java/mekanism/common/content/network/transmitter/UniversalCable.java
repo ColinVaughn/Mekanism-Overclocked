@@ -171,16 +171,23 @@ public class UniversalCable extends BufferedTransmitter<IStrictEnergyHandler, En
 
     @Override
     public boolean noBufferOrFallback() {
-        return getBufferWithFallback() == 0L;
+        return getBufferWithFallbackAsLong() == 0L;
     }
 
     @NotNull
     @Override
     public Long getBufferWithFallback() {
-        long buffer = getShare();
+        return getBufferWithFallbackAsLong();
+    }
+
+    /**
+     * Primitive variant of {@link #getBufferWithFallback()} to avoid boxing on hot paths.
+     */
+    private long getBufferWithFallbackAsLong() {
+        long buffer = this.buffer.getEnergy();
         //If we don't have a buffer try falling back to the network's buffer
         if (buffer == 0L && hasTransmitterNetwork()) {
-            return getTransmitterNetwork().getBuffer();
+            return getTransmitterNetwork().getBufferAsLong();
         }
         return buffer;
     }

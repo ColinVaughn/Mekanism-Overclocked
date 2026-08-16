@@ -103,6 +103,10 @@ public class TileEntityElectricPump extends TileEntityMekanism implements IConfi
      * The nodes that have full sources near them or in them
      */
     private final Set<BlockPos> recurringNodes = new ObjectOpenHashSet<>();
+    //Parallel indexed view of recurringNodes, letting each operation iterate from a random start index with O(1)
+    // swap-removal instead of copying + shuffling the entire node set (which grows to the size of the pumped fluid
+    // body) every operation; the set remains the dedup guard for additions
+    private final List<BlockPos> recurringNodeList = new ArrayList<>();
     private List<BlockCapabilityCache<IFluidHandler, @Nullable Direction>> fluidHandlerAbove = Collections.emptyList();
 
     private MachineEnergyContainer<TileEntityElectricPump> energyContainer;
@@ -192,26 +196,39 @@ public class TileEntityElectricPump extends TileEntityMekanism implements IConfi
         if (suck(worldPosition.relative(Direction.DOWN), hasFilter, true)) {
             return true;
         }
-        //Even though we can add to recurring in the above for loop, we always then exit and don't get to here if we did so
-        List<BlockPos> tempPumpList = new ArrayList<>(recurringNodes);
-        Collections.shuffle(tempPumpList);
         //Finally, go over the recurring list of nodes and see if there is a fluid block available to suck - if not, will iterate around the recurring block, attempt to suck,
         //and then add the adjacent block to the recurring list
-        BlockPos.MutableBlockPos mutable = new BlockPos.MutableBlockPos();
-        for (BlockPos tempPumpPos : tempPumpList) {
-            if (suck(tempPumpPos, hasFilter, false)) {
-                return true;
-            }
-            //Add all the blocks surrounding this recurring node to the recurring node list
-            for (Direction orientation : EnumUtils.DIRECTIONS) {
-                mutable.setWithOffset(tempPumpPos, orientation);
-                if (WorldUtils.distanceBetween(worldPosition, mutable) <= MekanismConfig.general.maxPumpRange.get()) {
-                    if (suck(mutable, hasFilter, true)) {
-                        return true;
+        //Note: Iterate from a random start index instead of copying + shuffling the whole node set every operation;
+        // nodes that yield nothing are removed as we go (swap-removal), exactly as before
+        if (!recurringNodeList.isEmpty()) {
+            int index = level.getRandom().nextInt(recurringNodeList.size());
+            BlockPos.MutableBlockPos mutable = new BlockPos.MutableBlockPos();
+            int maxPumpRange = MekanismConfig.general.maxPumpRange.get();
+            while (!recurringNodeList.isEmpty()) {
+                if (index >= recurringNodeList.size()) {
+                    index = 0;
+                }
+                BlockPos tempPumpPos = recurringNodeList.get(index);
+                if (suck(tempPumpPos, hasFilter, false)) {
+                    return true;
+                }
+                //Add all the blocks surrounding this recurring node to the recurring node list
+                for (Direction orientation : EnumUtils.DIRECTIONS) {
+                    mutable.setWithOffset(tempPumpPos, orientation);
+                    if (WorldUtils.distanceBetween(worldPosition, mutable) <= maxPumpRange) {
+                        if (suck(mutable, hasFilter, true)) {
+                            return true;
+                        }
                     }
                 }
+                //Nothing to suck at or around this node; swap-remove it from the indexed view and drop it from the set
+                int lastIndex = recurringNodeList.size() - 1;
+                BlockPos last = recurringNodeList.remove(lastIndex);
+                if (index < lastIndex) {
+                    recurringNodeList.set(index, last);
+                }
+                recurringNodes.remove(tempPumpPos);
             }
-            recurringNodes.remove(tempPumpPos);
         }
         return false;
     }
@@ -286,7 +303,9 @@ public class TileEntityElectricPump extends TileEntityMekanism implements IConfi
         activeType = fluidStack.copyWithAmount(1);
         if (addRecurring) {
             pos = pos.immutable();
-            recurringNodes.add(pos);
+            if (recurringNodes.add(pos)) {
+                recurringNodeList.add(pos);
+            }
         }
         int amountOffered = fluidStack.getAmount();
         if (fluidTank.insert(fluidStack, Action.EXECUTE, AutomationType.INTERNAL).getAmount() != amountOffered) {
@@ -308,6 +327,7 @@ public class TileEntityElectricPump extends TileEntityMekanism implements IConfi
     public void reset() {
         activeType = FluidStack.EMPTY;
         recurringNodes.clear();
+        recurringNodeList.clear();
     }
 
     @Override
@@ -328,6 +348,9 @@ public class TileEntityElectricPump extends TileEntityMekanism implements IConfi
         operatingTicks = nbt.getInt(SerializationConstants.PROGRESS);
         NBTUtils.setFluidStackIfPresent(provider, nbt, SerializationConstants.FLUID, fluid -> activeType = fluid);
         NBTUtils.readBlockPositions(nbt, SerializationConstants.RECURRING_NODES, recurringNodes);
+        //Keep the indexed view in sync with the loaded node set
+        recurringNodeList.clear();
+        recurringNodeList.addAll(recurringNodes);
     }
 
     @Override

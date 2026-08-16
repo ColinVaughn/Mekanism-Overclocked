@@ -1,10 +1,13 @@
 package mekanism.common.lib.distribution;
 
+import it.unimi.dsi.fastutil.longs.LongArrayList;
+import it.unimi.dsi.fastutil.longs.LongList;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Iterator;
 import java.util.LinkedList;
+import org.jetbrains.annotations.Nullable;
 
 /**
  * Keeps track of a target for emitting from various networks.
@@ -25,6 +28,12 @@ public abstract class Target<HANDLER, RESOURCE> {
     protected final Collection<HandlerType<HANDLER>> needed;
 
     private int handlerCount = 0;
+    /**
+     * Pre-simulated needed amounts, parallel (by insertion order) to handlers added via {@link #addHandler(Object, long)}, or null when no seeds were provided. Seeds are
+     * only consulted when EVERY handler was seeded (sizes match), so misaligned seeds can never be silently applied to the wrong handler.
+     */
+    @Nullable
+    private LongList cachedNeeded;
 
     protected Target() {
         handlers = new LinkedList<>();
@@ -47,6 +56,24 @@ public abstract class Target<HANDLER, RESOURCE> {
         handlerCount++;
     }
 
+    /**
+     * Adds a handler along with the amount it reported it could accept when simulated against the FULL amount that will be distributed (the "pre-filter" simulate the
+     * network emit paths already perform). When every handler is seeded this way, {@link #sendPossible(Object, SplitInfo)} uses {@code min(seed, unsent)} instead of
+     * re-simulating each handler. For capacity-style handlers (accepting {@code min(offer, need)}, which all storage-backed acceptors are) this is exactly the value a
+     * live simulate would return. Handlers with exotic acceptance behavior may see slightly different (still conservation-safe) splits, as the actual accepted amount is
+     * always taken from the execute call.
+     *
+     * @param handler            the handler to add.
+     * @param preSimulatedNeeded amount the handler accepted when simulated at the full distribution amount; must be the result of a simulate performed this tick.
+     */
+    public void addHandler(HANDLER handler, long preSimulatedNeeded) {
+        if (cachedNeeded == null) {
+            cachedNeeded = new LongArrayList();
+        }
+        cachedNeeded.add(preSimulatedNeeded);
+        addHandler(handler);
+    }
+
     public int getHandlerCount() {
         return handlerCount;
     }
@@ -61,6 +88,9 @@ public abstract class Target<HANDLER, RESOURCE> {
         handlers.clear();
         needed.clear();
         handlerCount = 0;
+        if (cachedNeeded != null) {
+            cachedNeeded.clear();
+        }
     }
 
     /**
@@ -143,17 +173,23 @@ public abstract class Target<HANDLER, RESOURCE> {
      * @param splitInfo Information about current overall split.
      */
     public void sendPossible(RESOURCE resource, SplitInfo splitInfo) {
+        //Only trust seeds when every handler was seeded; a capacity-style handler offered unsent <= full amount
+        // needs exactly min(seed, unsent), so no re-simulate is required (see addHandler(Object, long))
+        boolean useCached = cachedNeeded != null && cachedNeeded.size() == handlerCount;
+        int index = 0;
         if (splitInfo.getShareAmount() == 0) {
             //We are all remainder, just calculate how much each can accept
             for (HANDLER entry : handlers) {
-                long amountNeeded = simulate(entry, resource, splitInfo.getUnsent());
+                long amountNeeded = useCached ? Math.min(cachedNeeded.getLong(index++), splitInfo.getUnsent())
+                                              : simulate(entry, resource, splitInfo.getUnsent());
                 if (amountNeeded != 0) {
                     needed.add(new HandlerType<>(entry, amountNeeded));
                 }
             }
         } else {
             for (HANDLER entry : handlers) {
-                long amountNeeded = simulate(entry, resource, splitInfo.getUnsent());
+                long amountNeeded = useCached ? Math.min(cachedNeeded.getLong(index++), splitInfo.getUnsent())
+                                              : simulate(entry, resource, splitInfo.getUnsent());
                 if (amountNeeded <= splitInfo.getShareAmount()) {
                     //Add the amount, in case something changed from simulation only mark actual sent amount
                     // in split info

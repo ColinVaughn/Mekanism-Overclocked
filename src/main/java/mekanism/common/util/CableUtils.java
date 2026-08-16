@@ -8,6 +8,7 @@ import mekanism.api.energy.IStrictEnergyHandler;
 import mekanism.common.content.network.EnergyNetwork;
 import mekanism.common.content.network.distribution.EnergyAcceptorTarget;
 import mekanism.common.integration.energy.BlockEnergyCapabilityCache;
+import org.jetbrains.annotations.Nullable;
 
 public final class CableUtils {
 
@@ -19,8 +20,19 @@ public final class CableUtils {
     }
 
     public static void emit(Collection<BlockEnergyCapabilityCache> targets, IEnergyContainer energyContainer, long maxOutput) {
+        emit(targets, energyContainer, maxOutput, null);
+    }
+
+    /**
+     * Variant of {@link #emit(Collection, IEnergyContainer, long)} that reuses the given {@link EnergyAcceptorTarget} (reset before use) instead of allocating one,
+     * letting a caller avoid per-tick allocations.
+     *
+     * @apiNote The reusable target must not be shared across threads or retained between calls.
+     */
+    public static void emit(Collection<BlockEnergyCapabilityCache> targets, IEnergyContainer energyContainer, long maxOutput,
+          @Nullable EnergyAcceptorTarget reusableTarget) {
         if (!energyContainer.isEmpty() && maxOutput > 0L) {
-            energyContainer.extract(emit(targets, 0, energyContainer, maxOutput), Action.EXECUTE, AutomationType.INTERNAL);
+            energyContainer.extract(emit(targets, 0, energyContainer, maxOutput, reusableTarget), Action.EXECUTE, AutomationType.INTERNAL);
         }
     }
 
@@ -33,10 +45,11 @@ public final class CableUtils {
      * @return the amount of energy emitted
      */
     public static long emit(Collection<BlockEnergyCapabilityCache> targets, long energyToSend) {
-        return emit(targets, energyToSend, null, energyToSend);
+        return emit(targets, energyToSend, null, energyToSend, null);
     }
 
-    private static long emit(Collection<BlockEnergyCapabilityCache> targets, long energyToSend, IEnergyContainer energyContainer, long maxOutput) {
+    private static long emit(Collection<BlockEnergyCapabilityCache> targets, long energyToSend, IEnergyContainer energyContainer, long maxOutput,
+          @Nullable EnergyAcceptorTarget reusableTarget) {
         if (energyToSend == 0 && energyContainer == null) {
             //Something went wrong in calling this method
             return 0;
@@ -57,7 +70,13 @@ public final class CableUtils {
                     }
                 }
                 if (target == null) {
-                    target = new EnergyAcceptorTarget(targets.size());
+                    if (reusableTarget == null) {
+                        target = new EnergyAcceptorTarget(targets.size());
+                    } else {
+                        //Reuse the caller-provided target (cleared first) instead of allocating one.
+                        reusableTarget.reset();
+                        target = reusableTarget;
+                    }
                 }
                 target.addHandler(handler);
             }

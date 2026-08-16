@@ -5,6 +5,7 @@ import com.mojang.serialization.DataResult;
 import it.unimi.dsi.fastutil.objects.ObjectOpenHashSet;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -36,7 +37,14 @@ public class FrequencyManager<FREQ extends Frequency> {
 
     private static final Set<FrequencyManager<?>> managers = new ObjectOpenHashSet<>();
 
+    //Bumped whenever any manager's frequency list or any security trust list changes; lets the TRUSTED combined
+    // list be cached instead of rebuilt (with cross-manager security lookups) every tick per open GUI
+    private static long listGeneration;
+
     private final Map<Object, FREQ> frequencies = new LinkedHashMap<>();
+    @Nullable
+    private List<FREQ> cachedTrustedFrequencies;
+    private long cachedTrustedGeneration = -1;
 
     /**
      * Note: This can and will be null on the client side
@@ -75,6 +83,13 @@ public class FrequencyManager<FREQ extends Frequency> {
         }
     }
 
+    /**
+     * Marks every cached trusted-frequency list stale. Call after any change to which frequencies exist, who owns them, or any security trust list.
+     */
+    public static void bumpListGeneration() {
+        listGeneration++;
+    }
+
     public static void tick(boolean tickingNormally) {
         if (!loaded) {
             load();
@@ -87,8 +102,10 @@ public class FrequencyManager<FREQ extends Frequency> {
     public static void reset() {
         for (FrequencyManager<?> manager : managers) {
             manager.frequencies.clear();
+            manager.cachedTrustedFrequencies = null;
             manager.dataHandler = null;
         }
+        bumpListGeneration();
         loaded = false;
     }
 
@@ -97,6 +114,7 @@ public class FrequencyManager<FREQ extends Frequency> {
         if (freq != null && freq.ownerMatches(ownerUUID)) {
             freq.onRemove();
             frequencies.remove(key);
+            bumpListGeneration();
             markDirty();
             return true;
         }
@@ -115,6 +133,7 @@ public class FrequencyManager<FREQ extends Frequency> {
             freq.setValid(true);
             markDirty();
             frequencies.put(freq.getKey(), freq);
+            bumpListGeneration();
             storedFreq = freq;
         }
         if (storedFreq.update(tile)) {
@@ -137,19 +156,23 @@ public class FrequencyManager<FREQ extends Frequency> {
 
     public Collection<FREQ> getFrequencies() {
         if (securityMode == SecurityMode.TRUSTED && ownerUUID != null) {
-            List<FREQ> trustedFrequencies = new ArrayList<>(frequencies.values());
-            //TODO: Try to come up with a better way of doing this that allows us to cache this
-            FrequencyManager<SecurityFrequency> securityManager = FrequencyType.SECURITY.getManager(null, SecurityMode.PUBLIC);
-            for (FrequencyManager<FREQ> trustedManager : frequencyType.getManagerWrapper().getTrustedManagers()) {
-                if (!ownerUUID.equals(trustedManager.ownerUUID)) {
-                    //Add any frequencies that the owner has access to because of being trusted by the other player
-                    SecurityFrequency frequency = securityManager.getFrequency(trustedManager.ownerUUID);
-                    if (frequency != null && frequency.isTrusted(ownerUUID)) {
-                        trustedFrequencies.addAll(trustedManager.frequencies.values());
+            //Rebuild only when a frequency list or trust list actually changed; container sync calls this every tick per viewer
+            if (cachedTrustedFrequencies == null || cachedTrustedGeneration != listGeneration) {
+                List<FREQ> trustedFrequencies = new ArrayList<>(frequencies.values());
+                FrequencyManager<SecurityFrequency> securityManager = FrequencyType.SECURITY.getManager(null, SecurityMode.PUBLIC);
+                for (FrequencyManager<FREQ> trustedManager : frequencyType.getManagerWrapper().getTrustedManagers()) {
+                    if (!ownerUUID.equals(trustedManager.ownerUUID)) {
+                        //Add any frequencies that the owner has access to because of being trusted by the other player
+                        SecurityFrequency frequency = securityManager.getFrequency(trustedManager.ownerUUID);
+                        if (frequency != null && frequency.isTrusted(ownerUUID)) {
+                            trustedFrequencies.addAll(trustedManager.frequencies.values());
+                        }
                     }
                 }
+                cachedTrustedFrequencies = Collections.unmodifiableList(trustedFrequencies);
+                cachedTrustedGeneration = listGeneration;
             }
-            return trustedFrequencies;
+            return cachedTrustedFrequencies;
         }
         return frequencies.values();
     }
@@ -163,6 +186,7 @@ public class FrequencyManager<FREQ extends Frequency> {
         if (freq == null) {
             freq = frequencyType.create(identity.key(), ownerUUID, identity.securityMode());
             frequencies.put(identity.key(), freq);
+            bumpListGeneration();
             markDirty();
         }
         return freq;
@@ -170,6 +194,7 @@ public class FrequencyManager<FREQ extends Frequency> {
 
     public void addFrequency(FREQ freq) {
         frequencies.put(freq.getKey(), freq);
+        bumpListGeneration();
         markDirty();
     }
 
@@ -211,6 +236,7 @@ public class FrequencyManager<FREQ extends Frequency> {
                 for (FREQ freq : loadedFrequencies) {
                     frequencies.put(freq.getKey(), freq);
                 }
+                bumpListGeneration();
                 ownerUUID = loadedOwner;
             }
         }

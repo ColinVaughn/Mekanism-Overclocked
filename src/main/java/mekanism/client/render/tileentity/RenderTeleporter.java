@@ -104,7 +104,9 @@ public class RenderTeleporter extends MekanismTileEntityRenderer<TileEntityTelep
     @Override
     public AABB getRenderBoundingBox(TileEntityTeleporter tile) {
         //Note: If the frame direction is "null" we instead just only mark the teleporter itself.
-        Direction frameDirection = tile.getFrameDirection();
+        // This runs every frame for every teleporter in visible sections, so use the server-synced
+        // frame direction rather than scanning the frame blocks
+        Direction frameDirection = tile.frameDirection();
         return frameDirection == null ? super.getRenderBoundingBox(tile) : tile.getTeleporterBoundingBox(frameDirection);
     }
 }

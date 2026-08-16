@@ -16,6 +16,7 @@ import mekanism.common.tile.multiblock.TileEntityInductionCasing;
 import mekanism.common.tile.multiblock.TileEntityInductionCell;
 import mekanism.common.tile.multiblock.TileEntityInductionPort;
 import mekanism.common.tile.multiblock.TileEntityInductionProvider;
+import mekanism.common.content.network.distribution.EnergyAcceptorTarget;
 import mekanism.common.util.CableUtils;
 import mekanism.common.util.MekanismUtils;
 import mekanism.common.util.WorldUtils;
@@ -27,6 +28,8 @@ public class MatrixMultiblockData extends MultiblockData {
     public static final String STATS_TAB = "stats";
 
     private final List<EnergyOutputTarget> energyOutputTargets = new ArrayList<>();
+    //Reused across the per-tick energy emits to avoid allocating a target (and its lists) each emit; cleared before each use.
+    private final EnergyAcceptorTarget energyEmitTarget = new EnergyAcceptorTarget(6);
     @NotNull
     private final MatrixEnergyContainer energyContainer;
 
@@ -102,7 +105,7 @@ public class MatrixMultiblockData extends MultiblockData {
         energyInputSlot.drainContainer();
         energyOutputSlot.fillContainerOrConvert();
         if (!energyOutputTargets.isEmpty() && !energyContainer.isEmpty()) {
-            CableUtils.emit(getActiveOutputs(energyOutputTargets), energyContainer, energyContainer.getMaxTransfer());
+            CableUtils.emit(getActiveOutputs(energyOutputTargets), energyContainer, energyContainer.getMaxTransfer(), energyEmitTarget);
         }
         if (getLastInput() != 0L || getLastOutput() != 0L) {
             // If the stored energy changed, update the comparator

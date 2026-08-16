@@ -93,13 +93,33 @@ public class TileEntityFusionReactorPort extends TileEntityFusionReactorBlock {
         outputTargets.add(new EnergyOutputTarget(cache, this::getActive));
     }
 
+    //Per-side cache of "the neighbor is not another reactor port" - the only part of getAdjacent that needs a
+    // blockstate lookup. Port adjacency is fixed by the structure and exterior neighbors rarely change, so refresh
+    // at most every 10 ticks; the heat handlers themselves come from auto-invalidating capability caches
+    private byte adjacentNotPortMask;
+    private byte adjacentCheckedMask;
+    private long lastAdjacencyCheck = Long.MIN_VALUE;
+
     @Nullable
     @Override
     public IHeatHandler getAdjacent(@NotNull Direction side) {
-        if (canHandleHeat() && getHeatCapacitorCount(side) > 0) {
-            if (WorldUtils.getBlockState(level, getBlockPos().relative(side))
-                  .filter(state -> !state.is(GeneratorsBlocks.FUSION_REACTOR_PORT))
-                  .isPresent()) {
+        if (canHandleHeat() && getHeatCapacitorCount(side) > 0 && level != null) {
+            long time = level.getGameTime();
+            if (time - lastAdjacencyCheck >= 10) {
+                lastAdjacencyCheck = time;
+                adjacentCheckedMask = 0;
+                adjacentNotPortMask = 0;
+            }
+            int bit = 1 << side.ordinal();
+            if ((adjacentCheckedMask & bit) == 0) {
+                adjacentCheckedMask |= (byte) bit;
+                if (WorldUtils.getBlockState(level, getBlockPos().relative(side))
+                      .filter(state -> !state.is(GeneratorsBlocks.FUSION_REACTOR_PORT))
+                      .isPresent()) {
+                    adjacentNotPortMask |= (byte) bit;
+                }
+            }
+            if ((adjacentNotPortMask & bit) != 0) {
                 return getAdjacentUnchecked(side);
             }
         }

@@ -24,6 +24,9 @@ import mekanism.common.attachments.component.AttachedEjector;
 import mekanism.common.capabilities.Capabilities;
 import mekanism.common.capabilities.IMultiTypeCapability;
 import mekanism.common.config.MekanismConfig;
+import mekanism.common.content.network.distribution.ChemicalHandlerTarget;
+import mekanism.common.content.network.distribution.EnergyAcceptorTarget;
+import mekanism.common.content.network.distribution.FluidHandlerTarget;
 import mekanism.common.content.network.transmitter.LogisticalTransporterBase;
 import mekanism.common.integration.computer.ComputerException;
 import mekanism.common.integration.computer.annotation.ComputerMethod;
@@ -89,6 +92,22 @@ public class TileComponentEjector implements ITileComponent, ISpecificContainerT
     private EnumColor outputColor;
     private int tickDelay = 0;
 
+    //Cached eject side sets + capability cache lists per transmission type and data type; rebuilt lazily after a
+    // config change (listener registered in setOutputData) or a facing change
+    private final Map<TransmissionType, Map<DataType, EjectSides>> ejectSideCache = new EnumMap<>(TransmissionType.class);
+    @Nullable
+    private Direction lastFacing;
+    private boolean ejectSideCacheDirty;
+    //Reused across eject calls (cleared after use) to avoid a map allocation per ejecting type per tick
+    private final Map<Object, EjectSides> reusableOutputData = new IdentityHashMap<>();
+    //Lazily created reusable emit targets (most machines only ever eject one or two types)
+    @Nullable
+    private ChemicalHandlerTarget chemicalEmitTarget;
+    @Nullable
+    private FluidHandlerTarget fluidEmitTarget;
+    @Nullable
+    private EnergyAcceptorTarget energyEmitTarget;
+
     public TileComponentEjector(TileEntityMekanism tile) {
         this(tile, MekanismConfig.general.chemicalAutoEjectRate);
     }
@@ -119,6 +138,8 @@ public class TileComponentEjector implements ITileComponent, ISpecificContainerT
             ConfigInfo info = config.getConfig(type);
             if (info != null) {
                 configInfo.put(type, info);
+                //Invalidate the cached eject sides whenever this type's side configuration changes
+                config.addConfigChangeListener(type, side -> ejectSideCacheDirty = true);
             }
         }
         return this;
@@ -139,6 +160,15 @@ public class TileComponentEjector implements ITileComponent, ISpecificContainerT
     }
 
     public void tickServer() {
+        Direction facing = tile.facingSupplier.get();
+        if (ejectSideCacheDirty || facing != lastFacing) {
+            //Config or facing changed: drop the cached side sets/capability lists so they are rebuilt lazily
+            ejectSideCacheDirty = false;
+            lastFacing = facing;
+            for (Map<DataType, EjectSides> cached : ejectSideCache.values()) {
+                cached.clear();
+            }
+        }
         //loop on array to avoid iterator usage and high memory consumption
         for (TransmissionType type : EnumUtils.TRANSMISSION_TYPES) {
             ConfigInfo info = configInfo.get(type);
@@ -148,62 +178,67 @@ public class TileComponentEjector implements ITileComponent, ISpecificContainerT
             if (isEjecting(info, type)) {
                 if (type == TransmissionType.ITEM) {
                     if (tickDelay == 0) {
-                        outputItems(tile.facingSupplier.get(), info);
+                        outputItems(facing, info);
                     } else {
                         tickDelay--;
                     }
                 } else if (type != TransmissionType.HEAT) {
-                    eject(type, tile.facingSupplier.get(), info);
+                    eject(type, facing, info);
                 }
             }
         }
     }
 
-    private void addData(Map<Object, Set<Direction>> outputData, Object container, Set<Direction> outputSides) {
-        Set<Direction> directions = outputData.get(container);
-        if (directions == null) {
-            outputSides = EnumSet.copyOf(outputSides);
-            outputData.put(container, outputSides);
-        } else {
-            directions.addAll(outputSides);
+    private void addData(Map<Object, EjectSides> outputData, TransmissionType type, Object container, EjectSides ejectSides) {
+        EjectSides existing = outputData.get(container);
+        if (existing == null) {
+            //Store the cached record directly; it is never mutated
+            outputData.put(container, ejectSides);
+        } else if (existing != ejectSides) {
+            //Rare: the same container is exposed by multiple output data types with differing side sets.
+            // Build a merged transient record without mutating either cached one.
+            Set<Direction> mergedSides = EnumSet.copyOf(existing.sides());
+            mergedSides.addAll(ejectSides.sides());
+            outputData.put(container, new EjectSides(mergedSides, buildCaches(type, mergedSides)));
         }
     }
 
     /**
      * @apiNote Ensure that it can eject before calling this method.
      */
+    @SuppressWarnings("unchecked")
     private void eject(TransmissionType type, Direction facing, ConfigInfo info) {
-        //Used to keep track of tanks to what sides they output to
-        Map<Object, Set<Direction>> outputData = null;//todo what is the point of putting it into a map??
+        //Used to keep track of which sides each container outputs to (reused across calls, cleared after use);
+        // an identity map allows for cheaper compare checks
+        Map<Object, EjectSides> outputData = null;
         for (DataType dataType : info.getSupportedDataTypes()) {
             if (dataType.canOutput()) {
                 ISlotInfo slotInfo = info.getSlotInfo(dataType);
                 if (slotInfo != null && !slotInfo.isEmpty()) {//Only bother getting caps if the containers are not empty
-                    Set<Direction> outputSides = getSidesForData(info, facing, dataType);
-                    if (!outputSides.isEmpty()) {
+                    EjectSides ejectSides = getEjectSides(type, info, facing, dataType);
+                    if (!ejectSides.sides().isEmpty()) {
                         if (outputData == null) {
-                            //Lazy init outputData, we use an identity hashmap to allow for cheaper compare checks
-                            outputData = new IdentityHashMap<>();
+                            outputData = reusableOutputData;
                         }
                         switch (slotInfo) {
                             case ChemicalSlotInfo chemicalSlotInfo when type == TransmissionType.CHEMICAL -> {
                                 for (IChemicalTank tank : chemicalSlotInfo.getTanks()) {
                                     if (!tank.isEmpty() && (canTankEject == null || canTankEject.test(tank))) {
-                                        addData(outputData, tank, outputSides);
+                                        addData(outputData, type, tank, ejectSides);
                                     }
                                 }
                             }
                             case FluidSlotInfo fluidSlotInfo when type == TransmissionType.FLUID -> {
                                 for (IExtendedFluidTank tank : fluidSlotInfo.getTanks()) {
                                     if (!tank.isEmpty()) {
-                                        addData(outputData, tank, outputSides);
+                                        addData(outputData, type, tank, ejectSides);
                                     }
                                 }
                             }
                             case EnergySlotInfo energySlotInfo when type == TransmissionType.ENERGY -> {
                                 for (IEnergyContainer container : energySlotInfo.getContainers()) {
                                     if (!container.isEmpty()) {
-                                        addData(outputData, container, outputSides);
+                                        addData(outputData, type, container, ejectSides);
                                     }
                                 }
                             }
@@ -214,38 +249,85 @@ public class TileComponentEjector implements ITileComponent, ISpecificContainerT
                 }
             }
         }
-        if (outputData != null && !outputData.isEmpty()) {
-            ServerLevel level = (ServerLevel) tile.getLevel();
-            BlockPos pos = tile.getBlockPos();
-            Map<Direction, BlockCapabilityCache<?, @Nullable Direction>> typeCapabilityCaches = capabilityCaches.computeIfAbsent(type, t -> new EnumMap<>(Direction.class));
-            for (Map.Entry<Object, Set<Direction>> entry : outputData.entrySet()) {
-                Set<Direction> sides = entry.getValue();
-                switch (type) {
-                    case CHEMICAL -> {
-                        IChemicalTank tank = (IChemicalTank) entry.getKey();
-                        List<BlockCapabilityCache<IChemicalHandler, @Nullable Direction>> caches = getCapabilityCaches(level, pos, typeCapabilityCaches, sides, Capabilities.CHEMICAL);
-                        ChemicalUtil.emit(caches, tank, chemicalEjectRate.getAsLong());
-                    }
-                    case FLUID -> {
-                        List<BlockCapabilityCache<IFluidHandler, @Nullable Direction>> caches = getCapabilityCaches(level, pos, typeCapabilityCaches, sides, Capabilities.FLUID);
-                        FluidUtils.emit(caches, (IExtendedFluidTank) entry.getKey(), fluidEjectRate.getAsInt());
-                    }
-                    case ENERGY -> {
-                        IEnergyContainer container = (IEnergyContainer) entry.getKey();
-                        List<BlockEnergyCapabilityCache> caches = new ArrayList<>(sides.size());
-                        for (Direction side : sides) {
-                            BlockEnergyCapabilityCache cache = energyCapabilityCache.get(side);
-                            if (cache == null) {
-                                cache = BlockEnergyCapabilityCache.create(level, pos.relative(side), side.getOpposite());
-                                energyCapabilityCache.put(side, cache);
+        if (outputData != null) {
+            try {
+                for (Map.Entry<Object, EjectSides> entry : outputData.entrySet()) {
+                    List<?> caches = entry.getValue().caches();
+                    switch (type) {
+                        case CHEMICAL -> {
+                            if (chemicalEmitTarget == null) {
+                                chemicalEmitTarget = new ChemicalHandlerTarget(6);
                             }
-                            caches.add(cache);
+                            ChemicalUtil.emit((List<BlockCapabilityCache<IChemicalHandler, @Nullable Direction>>) caches, (IChemicalTank) entry.getKey(),
+                                  chemicalEjectRate.getAsLong(), chemicalEmitTarget);
                         }
-                        CableUtils.emit(caches, container, energyEjectRate == null ? container.getMaxEnergy() : energyEjectRate.getAsLong());
+                        case FLUID -> {
+                            if (fluidEmitTarget == null) {
+                                fluidEmitTarget = new FluidHandlerTarget(6);
+                            }
+                            FluidUtils.emit((List<BlockCapabilityCache<IFluidHandler, @Nullable Direction>>) caches, (IExtendedFluidTank) entry.getKey(),
+                                  fluidEjectRate.getAsInt(), fluidEmitTarget);
+                        }
+                        case ENERGY -> {
+                            if (energyEmitTarget == null) {
+                                energyEmitTarget = new EnergyAcceptorTarget(6);
+                            }
+                            IEnergyContainer container = (IEnergyContainer) entry.getKey();
+                            CableUtils.emit((List<BlockEnergyCapabilityCache>) caches, container,
+                                  energyEjectRate == null ? container.getMaxEnergy() : energyEjectRate.getAsLong(), energyEmitTarget);
+                        }
                     }
                 }
+            } finally {
+                //Clear even if a third-party capability handler throws, so stale containers from this type can never
+                // be iterated (and mis-cast) by a later eject of a different transmission type
+                outputData.clear();
             }
         }
+    }
+
+    /**
+     * Cached output sides and (for chemical/fluid/energy) the capability-cache list for those sides. The underlying
+     * {@link BlockCapabilityCache}s are long-lived either way; this additionally caches the per-DataType side set and
+     * list wrapper so the per-tick eject path stops rebuilding them.
+     */
+    private record EjectSides(Set<Direction> sides, List<?> caches) {
+
+        private static final EjectSides EMPTY = new EjectSides(Collections.emptySet(), Collections.emptyList());
+    }
+
+    private EjectSides getEjectSides(TransmissionType type, ConfigInfo info, Direction facing, DataType dataType) {
+        Map<DataType, EjectSides> byDataType = ejectSideCache.computeIfAbsent(type, t -> new EnumMap<>(DataType.class));
+        EjectSides cached = byDataType.get(dataType);
+        if (cached == null) {
+            Set<Direction> sides = computeSidesForData(info, facing, dataType);
+            cached = sides.isEmpty() ? EjectSides.EMPTY : new EjectSides(sides, buildCaches(type, sides));
+            byDataType.put(dataType, cached);
+        }
+        return cached;
+    }
+
+    private List<?> buildCaches(TransmissionType type, Set<Direction> sides) {
+        ServerLevel level = (ServerLevel) tile.getLevel();
+        BlockPos pos = tile.getBlockPos();
+        return switch (type) {
+            case CHEMICAL -> getCapabilityCaches(level, pos, capabilityCaches.computeIfAbsent(type, t -> new EnumMap<>(Direction.class)), sides, Capabilities.CHEMICAL);
+            case FLUID -> getCapabilityCaches(level, pos, capabilityCaches.computeIfAbsent(type, t -> new EnumMap<>(Direction.class)), sides, Capabilities.FLUID);
+            case ENERGY -> {
+                List<BlockEnergyCapabilityCache> caches = new ArrayList<>(sides.size());
+                for (Direction side : sides) {
+                    BlockEnergyCapabilityCache cache = energyCapabilityCache.get(side);
+                    if (cache == null) {
+                        cache = BlockEnergyCapabilityCache.create(level, pos.relative(side), side.getOpposite());
+                        energyCapabilityCache.put(side, cache);
+                    }
+                    caches.add(cache);
+                }
+                yield caches;
+            }
+            //Item output uses the per-side caches directly and only needs the side set
+            default -> Collections.emptyList();
+        };
     }
 
     @SuppressWarnings("unchecked")
@@ -279,7 +361,7 @@ public class TileComponentEjector implements ITileComponent, ISpecificContainerT
             }
             if (slotInfo instanceof InventorySlotInfo inventorySlotInfo) {
                 //Validate the slot info is of the correct type
-                Set<Direction> outputs = getSidesForData(info, facing, dataType);
+                Set<Direction> outputs = getEjectSides(TransmissionType.ITEM, info, facing, dataType).sides();
                 if (!outputs.isEmpty()) {
                     EjectTransitRequest ejectMap = null;
                     if (typeCapabilityCaches == null) {
@@ -329,7 +411,7 @@ public class TileComponentEjector implements ITileComponent, ISpecificContainerT
         tickDelay = MekanismUtils.TICKS_PER_HALF_SECOND;
     }
 
-    private Set<Direction> getSidesForData(ConfigInfo info, @NotNull Direction facing, @NotNull DataType dataType) {
+    private Set<Direction> computeSidesForData(ConfigInfo info, @NotNull Direction facing, @NotNull DataType dataType) {
         Set<Direction> directions = null;
         for (Map.Entry<RelativeSide, DataType> entry : info.getSideConfig()) {
             if (entry.getValue() == dataType) {

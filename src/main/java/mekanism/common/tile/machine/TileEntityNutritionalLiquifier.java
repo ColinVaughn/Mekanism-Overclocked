@@ -162,9 +162,11 @@ public class TileEntityNutritionalLiquifier extends TileEntityProgressMachine<Ba
                 sendUpdatePacket = true;
             }
         } else {
-            HashedItem item = HashedItem.raw(inputSlot.getStack());
-            if (!item.equals(lastPasteItem)) {
-                lastPasteItem = item.recreate();
+            //Compare directly against the cached item to avoid allocating and hashing a HashedItem wrapper
+            // every tick; equality semantics match HashedItem#equals (item + components, count-insensitive)
+            ItemStack input = inputSlot.getStack();
+            if (lastPasteItem == null || !lastPasteItem.isSameItemSameComponents(input)) {
+                lastPasteItem = HashedItem.create(input);
                 sendUpdatePacket = true;
             }
         }

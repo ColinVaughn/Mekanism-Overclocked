@@ -10,6 +10,7 @@ import mekanism.api.annotations.NothingNullByDefault;
 import mekanism.api.energy.IEnergyContainer;
 import mekanism.api.energy.IStrictEnergyHandler;
 import mekanism.api.recipes.ItemStackToEnergyRecipe;
+import mekanism.common.CommonWorldTickHandler;
 import mekanism.common.Mekanism;
 import mekanism.common.integration.energy.EnergyCompatUtils;
 import mekanism.common.inventory.container.slot.ContainerSlotType;
@@ -105,6 +106,39 @@ public class EnergyInventorySlot extends BasicInventorySlot {
 
     private final Supplier<@Nullable Level> worldSupplier;
     private final IEnergyContainer energyContainer;
+    //Energy handler resolved for the stack instance currently in the slot. Capability lookups construct a fresh
+    // wrapper each time and this slot is polled every tick by nearly every machine. The handler reads live stack data,
+    // so it stays valid while the stack instance is unchanged; any slot mutation replaces the stack instance.
+    @Nullable
+    private ItemStack cachedHandlerStack;
+    @Nullable
+    private IStrictEnergyHandler cachedItemHandler;
+    //Stack instance known to have no energy-conversion recipe. Whether a stack converts depends only on its item and
+    // components, not on how much energy it holds, so an empty lookup stays empty for that instance; otherwise a
+    // depleted battery left in a power slot repeats the lookup every tick. Invalidated on a stack change or a reload.
+    @Nullable
+    private ItemStack noConversionStack;
+
+    @Nullable
+    private IStrictEnergyHandler getItemEnergyHandler() {
+        if (cachedHandlerStack != current) {
+            cachedHandlerStack = current;
+            cachedItemHandler = EnergyCompatUtils.getStrictEnergyHandler(current);
+        }
+        return cachedItemHandler;
+    }
+
+    /**
+     * @return {@code true} when the current stack is already known to have no energy-conversion recipe, so the lookup can be skipped.
+     */
+    private boolean knownToHaveNoConversion() {
+        if (CommonWorldTickHandler.flushTagAndRecipeCaches) {
+            //Recipes are being reloaded, so an item that previously had no conversion may have gained one
+            noConversionStack = null;
+            return false;
+        }
+        return noConversionStack == current;
+    }
 
     private EnergyInventorySlot(IEnergyContainer energyContainer, Predicate<@NotNull ItemStack> canExtract, Predicate<@NotNull ItemStack> canInsert,
           Predicate<@NotNull ItemStack> validator, @Nullable IContentsListener listener, int x, int y) {
@@ -128,8 +162,14 @@ public class EnergyInventorySlot extends BasicInventorySlot {
             //Fill the container from the item
             if (!fillContainerFromItem()) {
                 //If filling from item failed, try doing it by conversion
+                if (knownToHaveNoConversion()) {
+                    return;
+                }
                 ItemStackToEnergyRecipe foundRecipe = MekanismRecipeType.ENERGY_CONVERSION.getInputCache().findFirstRecipe(worldSupplier.get(), current);
-                if (foundRecipe != null) {
+                if (foundRecipe == null) {
+                    //Remember that this stack has no conversion so the lookup doesn't repeat every tick
+                    noConversionStack = current;
+                } else {
                     ItemStack itemInput = foundRecipe.getInput().getMatchingInstance(current);
                     if (!itemInput.isEmpty()) {
                         long output = foundRecipe.getOutput(itemInput);
@@ -161,7 +201,7 @@ public class EnergyInventorySlot extends BasicInventorySlot {
      */
     private boolean fillContainerFromItem() {
         //TODO: Do we need to/want to add any special handling for if the handler is stacked? For example with how buckets are for fluids
-        IStrictEnergyHandler itemEnergyHandler = EnergyCompatUtils.getStrictEnergyHandler(current);
+        IStrictEnergyHandler itemEnergyHandler = getItemEnergyHandler();
         if (itemEnergyHandler != null) {
             long energyInItem = itemEnergyHandler.extractEnergy(energyContainer.getNeeded(), Action.SIMULATE);
             if (energyInItem > 0L) {
@@ -196,7 +236,7 @@ public class EnergyInventorySlot extends BasicInventorySlot {
     public void drainContainer() {
         //TODO: Do we need to/want to add any special handling for if the handler is stacked? For example with how buckets are for fluids
         if (!isEmpty() && !energyContainer.isEmpty()) {
-            IStrictEnergyHandler itemEnergyHandler = EnergyCompatUtils.getStrictEnergyHandler(current);
+            IStrictEnergyHandler itemEnergyHandler = getItemEnergyHandler();
             if (itemEnergyHandler != null) {
                 long storedEnergy = energyContainer.getEnergy();
                 long simulatedRemainder = itemEnergyHandler.insertEnergy(storedEnergy, Action.SIMULATE);

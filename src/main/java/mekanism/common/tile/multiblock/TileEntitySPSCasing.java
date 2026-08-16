@@ -48,7 +48,8 @@ public class TileEntitySPSCasing extends TileEntityMultiblock<SPSMultiblockData>
     @Override
     protected boolean onUpdateServer(SPSMultiblockData multiblock) {
         boolean needsPacket = super.onUpdateServer(multiblock);
-        boolean active = multiblock.isFormed() && multiblock.handlesSound(this) && multiblock.lastProcessed > 0;
+        //Check lastProcessed before handlesSound so idle SPS casings skip the position math entirely
+        boolean active = multiblock.isFormed() && multiblock.lastProcessed > 0 && multiblock.handlesSound(this);
         if (active != prevActive) {
             prevActive = active;
             needsPacket = true;
@@ -88,7 +89,7 @@ public class TileEntitySPSCasing extends TileEntityMultiblock<SPSMultiblockData>
     public CompoundTag getReducedUpdateTag(@NotNull HolderLookup.Provider provider) {
         CompoundTag updateTag = super.getReducedUpdateTag(provider);
         SPSMultiblockData multiblock = getMultiblock();
-        updateTag.putBoolean(SerializationConstants.HANDLE_SOUND, multiblock.isFormed() && multiblock.handlesSound(this) && multiblock.lastProcessed > 0);
+        updateTag.putBoolean(SerializationConstants.HANDLE_SOUND, multiblock.isFormed() && multiblock.lastProcessed > 0 && multiblock.handlesSound(this));
         return updateTag;
     }
 

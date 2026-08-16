@@ -62,6 +62,7 @@ import net.minecraft.core.Direction.Axis;
 import net.minecraft.core.GlobalPos;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.Tag;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.codec.ByteBufCodecs;
 import net.minecraft.network.codec.StreamCodec;
@@ -82,6 +83,7 @@ import net.minecraft.world.entity.monster.Shulker;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.portal.DimensionTransition;
@@ -115,6 +117,13 @@ public class TileEntityTeleporter extends TileEntityMekanism implements IChunkLo
     @Nullable
     private Direction frameDirection;
     private boolean frameRotated;
+    //Counter for rescanning the frame at most every 10 ticks (the scan is up to ~100 block lookups); starts at 0
+    // so the first tick after load scans immediately
+    private int frameRecheckCounter;
+    //Set when a neighbouring block changed, forcing the next tick to rescan instead of waiting out the counter. The
+    // periodic sweep is still needed: a frame extends up to three blocks away, and edits to those non-adjacent
+    // positions never notify this block entity.
+    private boolean frameDirty;
     private EnumColor color;
 
     /**
@@ -193,8 +202,14 @@ public class TileEntityTeleporter extends TileEntityMekanism implements IChunkLo
         }
 
         TeleporterFrequency freq = getFrequency(FrequencyType.TELEPORTER);
+        Direction prevFrameDirection = frameDirection;
+        boolean prevFrameRotated = frameRotated;
         TeleportInfo teleportInfo = canTeleport(freq);
         status = teleportInfo.status();
+        if (frameDirection != prevFrameDirection || frameRotated != prevFrameRotated) {
+            //Keep the client's synced frame data (used for rendering) up to date
+            sendUpdatePacket = true;
+        }
         if (status.isReady() && teleDelay == 0 && canFunction()) {
             teleport(freq, teleportInfo);
         }
@@ -216,6 +231,14 @@ public class TileEntityTeleporter extends TileEntityMekanism implements IChunkLo
         teleDelay = Math.max(0, teleDelay - 1);
         energySlot.fillContainerOrConvert();
         return sendUpdatePacket;
+    }
+
+    @Override
+    public void onNeighborChange(Block block, BlockPos neighborPos) {
+        super.onNeighborChange(block, neighborPos);
+        //An adjacent block changed, so a frame may have just been completed or broken; rescan on the next tick instead
+        // of waiting out the periodic sweep
+        frameDirty = true;
     }
 
     @Nullable
@@ -254,13 +277,24 @@ public class TileEntityTeleporter extends TileEntityMekanism implements IChunkLo
      * @apiNote Only call on server
      */
     private TeleportInfo canTeleport(@Nullable TeleporterFrequency frequency) {
-        Direction direction = getFrameDirection();
-        if (direction == null) {
-            frameDirection = null;
+        //Rescan when a neighbour changed, otherwise at most every 10 ticks: frame edits are rare, and a change to a
+        // non-adjacent frame position is noticed at worst half a second late. Everything else keeps using the cached
+        // direction/bounds.
+        if (frameRecheckCounter > 0 && !frameDirty) {
+            frameRecheckCounter--;
+        } else {
+            frameRecheckCounter = 9;
+            frameDirty = false;
+            Direction direction = getFrameDirection();
+            if (direction == null) {
+                frameDirection = null;
+            } else if (frameDirection != direction) {
+                frameDirection = direction;
+                resetBounds();
+            }
+        }
+        if (frameDirection == null) {
             return NO_FRAME;
-        } else if (frameDirection != direction) {
-            frameDirection = direction;
-            resetBounds();
         }
         GlobalPos closestCoords = getClosest(frequency);
         if (closestCoords == null || level == null) {
@@ -608,9 +642,8 @@ public class TileEntityTeleporter extends TileEntityMekanism implements IChunkLo
      */
     @Nullable
     public Direction frameDirection() {
-        if (frameDirection == null) {
-            return getFrameDirection();
-        }
+        //Note: On the client this is synced from the server (see getReducedUpdateTag), so a null here means
+        // there genuinely is no frame; no fallback scan is needed
         return frameDirection;
     }
 
@@ -680,6 +713,11 @@ public class TileEntityTeleporter extends TileEntityMekanism implements IChunkLo
         if (color != null) {
             NBTUtils.writeEnum(updateTag, SerializationConstants.COLOR, color);
         }
+        //Sync the frame data so the client renderer never has to run the frame scan itself
+        if (frameDirection != null) {
+            updateTag.putInt(SerializationConstants.DIRECTION, frameDirection.get3DDataValue());
+        }
+        updateTag.putBoolean(SerializationConstants.ROTATION, frameRotated);
         return updateTag;
     }
 
@@ -688,6 +726,12 @@ public class TileEntityTeleporter extends TileEntityMekanism implements IChunkLo
         super.handleUpdateTag(tag, provider);
         NBTUtils.setBooleanIfPresent(tag, SerializationConstants.RENDERING, value -> shouldRender = value);
         color = NBTUtils.getEnum(tag, SerializationConstants.COLOR, EnumColor.BY_ID);
+        if (tag.contains(SerializationConstants.DIRECTION, Tag.TAG_INT)) {
+            frameDirection = Direction.from3DDataValue(tag.getInt(SerializationConstants.DIRECTION));
+        } else {
+            frameDirection = null;
+        }
+        frameRotated = tag.getBoolean(SerializationConstants.ROTATION);
     }
 
     //Methods relating to IComputerTile

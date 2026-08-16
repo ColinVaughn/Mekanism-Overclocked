@@ -33,6 +33,8 @@ import mekanism.common.lib.multiblock.IValveHandler.ValveData;
 import mekanism.common.lib.multiblock.MultiblockData;
 import mekanism.common.registries.MekanismChemicals;
 import mekanism.common.tile.prefab.TileEntityStructuralMultiblock;
+import mekanism.common.content.network.distribution.ChemicalHandlerTarget;
+import mekanism.common.content.network.distribution.EnergyAcceptorTarget;
 import mekanism.common.util.CableUtils;
 import mekanism.common.util.ChemicalUtil;
 import mekanism.common.util.HeatUtils;
@@ -79,6 +81,9 @@ public class FusionReactorMultiblockData extends MultiblockData {
 
     private final List<EnergyOutputTarget> energyOutputTargets = new ArrayList<>();
     private final List<CapabilityOutputTarget<IChemicalHandler>> chemicalOutputTargets = new ArrayList<>();
+    //Reused across the per-tick energy/steam emits to avoid allocating a target (and its lists) each emit; cleared before each use.
+    private final EnergyAcceptorTarget energyEmitTarget = new EnergyAcceptorTarget(6);
+    private final ChemicalHandlerTarget chemicalEmitTarget = new ChemicalHandlerTarget(6);
     private final Set<ITileHeatHandler> heatHandlers = new ObjectOpenHashSet<>();
 
     @ContainerSync
@@ -247,11 +252,11 @@ public class FusionReactorMultiblockData extends MultiblockData {
         updateTemperatures();
 
         if (!energyOutputTargets.isEmpty() && !energyContainer.isEmpty()) {
-            CableUtils.emit(getActiveOutputs(energyOutputTargets), energyContainer);
+            CableUtils.emit(getActiveOutputs(energyOutputTargets), energyContainer, energyContainer.getMaxEnergy(), energyEmitTarget);
         }
 
         if (!chemicalOutputTargets.isEmpty() && !steamTank.isEmpty()) {
-            ChemicalUtil.emit(getActiveOutputs(chemicalOutputTargets), steamTank);
+            ChemicalUtil.emit(getActiveOutputs(chemicalOutputTargets), steamTank, steamTank.getCapacity(), chemicalEmitTarget);
         }
 
         if (isBurning()) {

@@ -799,6 +799,8 @@ void setGenericCurseArtifactData(UploadArtifact artifact, Provider<RegularFile> 
     artifact.addModLoader('NeoForge')
     artifact.addJavaVersion("Java ${java_version}")
     artifact.addGameVersion(minecraft_version)
+    //Required by CurseForge; uploads without an environment are rejected
+    artifact.addEnvironment('Client', 'Server')
 }
 
 /**

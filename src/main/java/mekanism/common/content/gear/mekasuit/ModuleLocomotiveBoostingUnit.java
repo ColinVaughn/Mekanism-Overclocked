@@ -7,6 +7,7 @@ import java.util.function.IntFunction;
 import mekanism.api.IIncrementalEnum;
 import mekanism.api.annotations.NothingNullByDefault;
 import mekanism.api.annotations.ParametersAreNotNullByDefault;
+import mekanism.api.energy.IEnergyContainer;
 import mekanism.api.gear.ICustomModule;
 import mekanism.api.gear.IModule;
 import mekanism.api.gear.IModuleContainer;
@@ -25,6 +26,7 @@ import net.minecraft.util.StringRepresentable;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.phys.Vec3;
+import org.jetbrains.annotations.Nullable;
 
 @ParametersAreNotNullByDefault
 public record ModuleLocomotiveBoostingUnit(SprintBoost sprintBoost) implements ICustomModule<ModuleLocomotiveBoostingUnit> {
@@ -46,38 +48,50 @@ public record ModuleLocomotiveBoostingUnit(SprintBoost sprintBoost) implements I
         }
     }
 
+    //Shared forward vector so the per-tick boost doesn't allocate one (same pattern as the grav unit's BOOST_VEC)
+    private static final Vec3 FORWARD = new Vec3(0, 0, 1);
+
     @Override
     public void tickServer(IModule<ModuleLocomotiveBoostingUnit> module, IModuleContainer moduleContainer, ItemStack stack, Player player) {
-        if (tick(module, stack, player)) {
-            module.useEnergy(player, stack, MathUtils.clampToLong(MekanismConfig.gear.mekaSuitEnergyUsageSprintBoost.get() * sprintBoost.getBoost() / 0.1D));
+        //Resolve the energy container once for both the can-use check and the actual use
+        long usage = getUsage();
+        IEnergyContainer energyContainer = module.getEnergyContainer(stack);
+        if (canFunction(module, energyContainer, usage, player)) {
+            applyBoost(player);
+            module.useEnergy(player, energyContainer, usage, true);
         }
     }
 
     @Override
     public void tickClient(IModule<ModuleLocomotiveBoostingUnit> module, IModuleContainer moduleContainer, ItemStack stack, Player player) {
         // leave energy usage up to server
-        tick(module, stack, player);
+        if (canFunction(module, module.getEnergyContainer(stack), getUsage(), player)) {
+            applyBoost(player);
+        }
     }
 
-    private boolean tick(IModule<ModuleLocomotiveBoostingUnit> module, ItemStack stack, Player player) {
-        if (canFunction(module, stack, player)) {
-            float boost = sprintBoost.getBoost();
-            if (!player.onGround()) {
-                boost /= 5F; // throttle if we're in the air
-            }
-            if (player.isInWater()) {
-                boost /= 5F; // throttle if we're in the water
-            }
-            player.moveRelative(boost, new Vec3(0, 0, 1));
-            return true;
+    private long getUsage() {
+        return MathUtils.clampToLong(MekanismConfig.gear.mekaSuitEnergyUsageSprintBoost.get() * sprintBoost.getBoost() / 0.1D);
+    }
+
+    private void applyBoost(Player player) {
+        float boost = sprintBoost.getBoost();
+        if (!player.onGround()) {
+            boost /= 5F; // throttle if we're in the air
         }
-        return false;
+        if (player.isInWater()) {
+            boost /= 5F; // throttle if we're in the water
+        }
+        player.moveRelative(boost, FORWARD);
+    }
+
+    private boolean canFunction(IModule<ModuleLocomotiveBoostingUnit> module, @Nullable IEnergyContainer energyContainer, long usage, Player player) {
+        //Don't allow boosting unit to work when flying with the elytra, a jetpack should be used instead
+        return !player.isFallFlying() && player.isSprinting() && module.canUseEnergy(player, energyContainer, usage, false);
     }
 
     public boolean canFunction(IModule<ModuleLocomotiveBoostingUnit> module, ItemStack stack, Player player) {
-        //Don't allow boosting unit to work when flying with the elytra, a jetpack should be used instead
-        return !player.isFallFlying() && player.isSprinting() && module.canUseEnergy(player, stack,
-              MathUtils.clampToLong(MekanismConfig.gear.mekaSuitEnergyUsageSprintBoost.get() * sprintBoost.getBoost() / 0.1D));
+        return canFunction(module, module.getEnergyContainer(stack), getUsage(), player);
     }
 
     @NothingNullByDefault

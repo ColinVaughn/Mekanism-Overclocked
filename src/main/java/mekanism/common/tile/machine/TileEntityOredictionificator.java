@@ -39,11 +39,24 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.state.BlockState;
 import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
 
 //TODO - V11: Make this support other tag types, such as fluids
 public class TileEntityOredictionificator extends TileEntityConfigurableMachine implements ITileFilterHolder<OredictionificatorItemFilter> {
 
-    private final FilterManager<OredictionificatorItemFilter> filterManager = new FilterManager<>(OredictionificatorItemFilter.class, this::markForSave);
+    private final FilterManager<OredictionificatorItemFilter> filterManager = new FilterManager<>(OredictionificatorItemFilter.class, this::onFiltersChanged);
+
+    //Cache of the last input item's oredictionification result (resolves the upstream TODO in getFilterableTags):
+    // without it a non-matching input or a blocked output re-ran the tag stream + filter matching every tick forever.
+    // Invalidated when the input item, the filters, the filter config, or the tag caches change.
+    @Nullable
+    private ItemStack cachedResultInput;
+    private ItemStack cachedResult = ItemStack.EMPTY;
+
+    private void onFiltersChanged() {
+        markForSave();
+        cachedResultInput = null;
+    }
     public boolean didProcess;
 
     @WrappingComputerMethod(wrapper = ComputerIInventorySlotWrapper.class, methodNames = "getInputItem", docPlaceholder = "input slot")
@@ -77,10 +90,16 @@ public class TileEntityOredictionificator extends TileEntityConfigurableMachine 
             for (OredictionificatorFilter<?, ?, ?> filter : filterManager.getFilters()) {
                 filter.flushCachedTag();
             }
+            cachedResultInput = null;
         }
         didProcess = false;
         if (canFunction() && !inputSlot.isEmpty()) {
-            ItemStack result = getResult(filterManager.getEnabledFilters(), inputSlot.getStack());
+            ItemStack input = inputSlot.getStack();
+            if (cachedResultInput == null || !ItemStack.isSameItemSameComponents(cachedResultInput, input)) {
+                cachedResultInput = input.copyWithCount(1);
+                cachedResult = getResult(filterManager.getEnabledFilters(), input);
+            }
+            ItemStack result = cachedResult.copy();
             if (!result.isEmpty()) {
                 ItemStack outputStack = outputSlot.getStack();
                 if (outputStack.isEmpty()) {
@@ -222,6 +241,7 @@ public class TileEntityOredictionificator extends TileEntityConfigurableMachine 
                 //Check each filter for validity
                 filter.checkValidity();
             }
+            cachedResultInput = null;
         }
 
         public boolean isIn(Level level) {

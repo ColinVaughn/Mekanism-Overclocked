@@ -84,11 +84,13 @@ public class TankMultiblockData extends MultiblockData implements IValveHandler 
             inputSlot.drainChemicalTank();
             outputSlot.fillChemicalTank();
         }
+        boolean scalesChanged = false;
         float scale = getScale();
         if (MekanismUtils.scaleChanged(scale, prevScale)) {
             prevScale = scale;
-            needsPacket = true;
+            scalesChanged = true;
         }
+        needsPacket |= throttleScaleSync(world, scalesChanged);
         return needsPacket;
     }
 

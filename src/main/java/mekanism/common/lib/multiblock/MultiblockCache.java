@@ -156,7 +156,11 @@ public class MultiblockCache<T extends MultiblockData> implements IMekanismInven
 
             @Override
             public void sync(IInventorySlot cache, IInventorySlot data) {
-                cache.setStack(data.getStack());
+                //Skip unchanged slots (see FLUID#sync); matches compares item, count, and components.
+                ItemStack dataStack = data.getStack();
+                if (!ItemStack.matches(cache.getStack(), dataStack)) {
+                    cache.setStack(dataStack);
+                }
             }
         };
 

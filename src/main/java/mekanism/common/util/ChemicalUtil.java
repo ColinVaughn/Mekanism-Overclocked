@@ -94,9 +94,30 @@ public class ChemicalUtil {
     }
 
     public static boolean hasChemical(ItemStack stack, Predicate<ChemicalStack> validityCheck) {
-        IChemicalHandler handler = stack.getCapability(Capabilities.CHEMICAL.item());
+        return hasChemical(stack.getCapability(Capabilities.CHEMICAL.item()), validityCheck);
+    }
+
+    /**
+     * Variant of {@link #hasAnyChemical(ItemStack)} for callers that already resolved the stack's chemical handler.
+     */
+    public static boolean hasAnyChemical(@Nullable IChemicalHandler handler) {
+        return hasChemical(handler, ConstantPredicates.alwaysTrue());
+    }
+
+    /**
+     * Variant of {@link #hasChemicalOfType(ItemStack, Chemical)} for callers that already resolved the stack's chemical handler.
+     */
+    public static boolean hasChemicalOfType(@Nullable IChemicalHandler handler, Chemical type) {
+        return hasChemical(handler, s -> s.is(type));
+    }
+
+    /**
+     * Variant of {@link #hasChemical(ItemStack, Predicate)} for callers that already resolved the stack's chemical handler, letting per-tick paths resolve the
+     * capability once instead of once per check.
+     */
+    public static boolean hasChemical(@Nullable IChemicalHandler handler, Predicate<ChemicalStack> validityCheck) {
         if (handler != null) {
-            for (int tank = 0; tank < handler.getChemicalTanks(); tank++) {
+            for (int tank = 0, tanks = handler.getChemicalTanks(); tank < tanks; tank++) {
                 ChemicalStack chemicalStack = handler.getChemicalInTank(tank);
                 if (!chemicalStack.isEmpty() && validityCheck.test(chemicalStack)) {
                     return true;

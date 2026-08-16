@@ -18,7 +18,6 @@ import mekanism.common.content.network.distribution.FluidTransmitterSaveTarget;
 import mekanism.common.content.network.transmitter.MechanicalPipe;
 import mekanism.common.lib.transmitter.DynamicBufferedNetwork;
 import mekanism.common.util.EmitUtils;
-import mekanism.common.util.FluidUtils;
 import mekanism.common.util.MekanismUtils;
 import net.minecraft.core.Direction;
 import net.minecraft.network.chat.Component;
@@ -26,6 +25,7 @@ import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.fluids.FluidStack;
 import net.neoforged.neoforge.fluids.FluidType;
 import net.neoforged.neoforge.fluids.capability.IFluidHandler;
+import net.neoforged.neoforge.fluids.capability.IFluidHandler.FluidAction;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
@@ -35,6 +35,8 @@ public class FluidNetwork extends DynamicBufferedNetwork<IFluidHandler, FluidNet
     public final VariableCapacityFluidTank fluidTank;
     @NotNull
     public FluidStack lastFluid = FluidStack.EMPTY;
+    //Set when the buffered fluid TYPE changes (not mere scale movement); gates the contents packet
+    private boolean typeDirty;
     private int prevTransferAmount;
     //Reused across ticks to avoid allocating a new Target (and its backing lists) every tick we emit
     @Nullable
@@ -160,23 +162,35 @@ public class FluidNetwork extends DynamicBufferedNetwork<IFluidHandler, FluidNet
         } else {
             target.reset();
         }
+        //One defensive probe copy per tick instead of one per acceptor: IFluidHandler docs don't guarantee
+        // fill() leaves the passed stack untouched, so verify the probe after each use and rebuild if a
+        // misbehaving handler mutated it
+        int amount = fluidToSend.getAmount();
+        FluidStack probe = fluidToSend.copy();
         for (Map<Direction, IFluidHandler> acceptors : acceptorValues) {
             for (IFluidHandler acceptor : acceptors.values()) {
-                if (FluidUtils.canFill(acceptor, fluidToSend)) {
-                    target.addHandler(acceptor);
+                int filled = acceptor.fill(probe, FluidAction.SIMULATE);
+                if (filled > 0) {
+                    //Seed the target with the pre-simulated filled amount so the emit pass doesn't simulate
+                    // this acceptor a second time (and doesn't need another stack copy for it)
+                    target.addHandler(acceptor, filled);
+                }
+                if (probe.getAmount() != amount || !FluidStack.isSameFluidSameComponents(probe, fluidToSend)) {
+                    probe = fluidToSend.copy();
                 }
             }
         }
         //EmitUtils short-circuits when the target has no handlers
-        return EmitUtils.sendToAcceptors(target, fluidToSend.getAmount(), fluidToSend);
+        return EmitUtils.sendToAcceptors(target, amount, fluidToSend);
     }
 
     @Override
     public void onUpdate() {
         super.onUpdate();
         if (needsUpdate) {
-            NeoForge.EVENT_BUS.post(new FluidTransferEvent(this, lastFluid));
+            NeoForge.EVENT_BUS.post(new FluidTransferEvent(this, lastFluid, typeDirty));
             needsUpdate = false;
+            typeDirty = false;
         }
         if (fluidTank.isEmpty()) {
             prevTransferAmount = 0;
@@ -184,6 +198,15 @@ public class FluidNetwork extends DynamicBufferedNetwork<IFluidHandler, FluidNet
             prevTransferAmount = tickEmit(fluidTank.getFluid());
             MekanismUtils.logMismatchedStackSize(fluidTank.shrinkStack(prevTransferAmount, Action.EXECUTE), prevTransferAmount);
         }
+    }
+
+    /**
+     * Read-only view of the network's buffer for hot per-tick paths; the returned stack must NOT be mutated or retained. Use {@code getBuffer()} when a defensive copy is
+     * required.
+     */
+    @NotNull
+    public FluidStack getBufferView() {
+        return fluidTank.getFluid();
     }
 
     @Override
@@ -252,6 +275,7 @@ public class FluidNetwork extends DynamicBufferedNetwork<IFluidHandler, FluidNet
                 lastFluid = type.copyWithAmount(1);
             }
             needsUpdate = true;
+            typeDirty = true;
         }
     }
 
@@ -267,10 +291,15 @@ public class FluidNetwork extends DynamicBufferedNetwork<IFluidHandler, FluidNet
     public static class FluidTransferEvent extends TransferEvent<FluidNetwork> {
 
         public final FluidStack fluidType;
+        /**
+         * Whether the buffered fluid type actually changed; when false only the scale moved and the contents packet can be skipped.
+         */
+        public final boolean typeChanged;
 
-        public FluidTransferEvent(FluidNetwork network, @NotNull FluidStack type) {
+        public FluidTransferEvent(FluidNetwork network, @NotNull FluidStack type, boolean typeChanged) {
             super(network);
             fluidType = type;
+            this.typeChanged = typeChanged;
         }
     }
 }

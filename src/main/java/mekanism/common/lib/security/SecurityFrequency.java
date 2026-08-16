@@ -11,6 +11,7 @@ import mekanism.api.SerializationConstants;
 import mekanism.api.security.SecurityMode;
 import mekanism.common.lib.collection.HashList;
 import mekanism.common.lib.frequency.Frequency;
+import mekanism.common.lib.frequency.FrequencyManager;
 import mekanism.common.lib.frequency.FrequencyType;
 import mekanism.common.network.PacketUtils;
 import mekanism.common.util.MekanismUtils;
@@ -110,6 +111,8 @@ public class SecurityFrequency extends Frequency {
         if (!trusted.contains(uuid)) {
             addTrustedRaw(uuid, name);
             this.dirty = true;
+            //Trust changes alter which frequencies TRUSTED-mode managers expose
+            FrequencyManager.bumpListGeneration();
         }
     }
 
@@ -125,6 +128,8 @@ public class SecurityFrequency extends Frequency {
         if (index >= 0 && index < trusted.size()) {
             uuid = trusted.remove(index);
             this.dirty = true;
+            //Trust changes alter which frequencies TRUSTED-mode managers expose
+            FrequencyManager.bumpListGeneration();
         }
         if (index >= 0 && index < trustedCache.size()) {
             trustedCache.remove(index);

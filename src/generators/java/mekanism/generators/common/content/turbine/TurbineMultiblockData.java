@@ -25,6 +25,8 @@ import mekanism.common.inventory.container.sync.dynamic.ContainerSync;
 import mekanism.common.lib.multiblock.IValveHandler.ValveData;
 import mekanism.common.lib.multiblock.MultiblockData;
 import mekanism.common.tile.TileEntityChemicalTank.GasMode;
+import mekanism.common.content.network.distribution.EnergyAcceptorTarget;
+import mekanism.common.content.network.distribution.FluidHandlerTarget;
 import mekanism.common.util.CableUtils;
 import mekanism.common.util.FluidUtils;
 import mekanism.common.util.MekanismUtils;
@@ -56,6 +58,9 @@ public class TurbineMultiblockData extends MultiblockData {
 
     private final List<BlockCapabilityCache<IFluidHandler, @Nullable Direction>> fluidOutputTargets = new ArrayList<>();
     private final List<BlockEnergyCapabilityCache> energyOutputTargets = new ArrayList<>();
+    //Reused across the per-tick vent/energy emits to avoid allocating a target (and its lists) each emit; cleared before each use.
+    private final FluidHandlerTarget fluidEmitTarget = new FluidHandlerTarget(6);
+    private final EnergyAcceptorTarget energyEmitTarget = new EnergyAcceptorTarget(6);
     @ContainerSync
     @WrappingComputerMethod(wrapper = ComputerChemicalTankWrapper.class, methodNames = {"getSteam", "getSteamCapacity", "getSteamNeeded",
                                                                                         "getSteamFilledPercentage"}, docPlaceholder = "steam tank")
@@ -161,9 +166,9 @@ public class TurbineMultiblockData extends MultiblockData {
         }
         if (!fluidOutputTargets.isEmpty() && !ventTank.isEmpty()) {
             //Note: We know that the tank has whatever amount it has stored, we can the simulated extraction
-            ventTank.extract(FluidUtils.emit(fluidOutputTargets, ventTank.getFluid()), Action.EXECUTE, AutomationType.INTERNAL);
+            ventTank.extract(FluidUtils.emit(fluidOutputTargets, ventTank.getFluid(), fluidEmitTarget), Action.EXECUTE, AutomationType.INTERNAL);
         }
-        CableUtils.emit(energyOutputTargets, energyContainer);
+        CableUtils.emit(energyOutputTargets, energyContainer, energyContainer.getMaxEnergy(), energyEmitTarget);
 
         if (dumpMode != GasMode.IDLE && !chemicalTank.isEmpty()) {
             long amount = chemicalTank.getStored();
@@ -184,11 +189,13 @@ public class TurbineMultiblockData extends MultiblockData {
             clientRotation = newRotation;
             needsPacket = true;
         }
+        boolean scalesChanged = false;
         float scale = MekanismUtils.getScale(prevSteamScale, chemicalTank);
         if (MekanismUtils.scaleChanged(scale, prevSteamScale)) {
-            needsPacket = true;
+            scalesChanged = true;
             prevSteamScale = scale;
         }
+        needsPacket |= throttleScaleSync(world, scalesChanged);
         return needsPacket;
     }
 

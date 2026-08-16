@@ -167,6 +167,36 @@ public class MultiblockData implements IMekanismInventory, IMekanismFluidHandler
         return needsPacket;
     }
 
+    //Note: The render-scale lerp changes for up to ~44 consecutive ticks after any level change, and each of those
+    // sends the full reduced update tag. Cosmetic, so allow at most one scale-driven packet per 5 ticks, with a
+    // trailing flush so clients still settle on the exact final values.
+    private long lastScaleSyncTick;
+    private boolean scaleSyncPending;
+
+    /**
+     * Call once per tick from {@link #tick(Level)} overrides with whether any render scale changed this tick (the prev-scale fields must be advanced by the caller every
+     * tick regardless, as they double as the interpolation state).
+     *
+     * @return whether a scale-driven update packet should be sent this tick.
+     */
+    protected boolean throttleScaleSync(Level world, boolean scalesChanged) {
+        long time = world.getGameTime();
+        if (scalesChanged) {
+            if (time - lastScaleSyncTick >= 5) {
+                lastScaleSyncTick = time;
+                scaleSyncPending = false;
+                return true;
+            }
+            scaleSyncPending = true;
+        } else if (scaleSyncPending) {
+            //The scales stopped changing with unsynced values; flush so clients settle on the exact final state
+            scaleSyncPending = false;
+            lastScaleSyncTick = time;
+            return true;
+        }
+        return false;
+    }
+
     protected double calculateAverageAmbientTemperature(Level world) {
         //Take a rough average of the biome temperature by calculating the average of all the corners of the multiblock
         BlockPos min = getMinPos();

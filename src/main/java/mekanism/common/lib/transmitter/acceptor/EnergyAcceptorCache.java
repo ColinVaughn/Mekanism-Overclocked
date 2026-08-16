@@ -34,7 +34,23 @@ public class EnergyAcceptorCache extends AbstractAcceptorCache<IStrictEnergyHand
 
     public static class EnergyAcceptorInfo implements AcceptorInfo<IStrictEnergyHandler> {
 
-        private record CacheInfo(IEnergyCompat energyCompat, BlockCapabilityCache<?, @Nullable Direction> cache) {
+        private static final class CacheInfo {
+
+            private final IEnergyCompat energyCompat;
+            private final BlockCapabilityCache<?, @Nullable Direction> cache;
+            //Cache of the wrapper for the exact raw capability instance last returned by the block capability
+            // cache: the cable pull path resolves this every tick per pulling side, and wrapping allocates.
+            // BlockCapabilityCache returns a stable instance between invalidations, so the identity compare
+            // hits until the neighbor's capability actually changes (which fires the refresh listener anyway).
+            @Nullable
+            private Object lastRawCapability;
+            @Nullable
+            private IStrictEnergyHandler lastWrapped;
+
+            CacheInfo(IEnergyCompat energyCompat, BlockCapabilityCache<?, @Nullable Direction> cache) {
+                this.energyCompat = energyCompat;
+                this.cache = cache;
+            }
         }
 
         private final List<CacheInfo> capabilities = new ArrayList<>();
@@ -50,15 +66,18 @@ public class EnergyAcceptorCache extends AbstractAcceptorCache<IStrictEnergyHand
         @Override
         public IStrictEnergyHandler acceptor() {
             for (CacheInfo cacheInfo : capabilities) {
-                IEnergyCompat energyCompat = cacheInfo.energyCompat();
+                IEnergyCompat energyCompat = cacheInfo.energyCompat;
                 //Validate that the energy compat is actually usable
                 if (energyCompat.isUsable()) {
-                    Object capability = cacheInfo.cache().getCapability();
+                    Object capability = cacheInfo.cache.getCapability();
                     if (capability != null) {
-                        //TODO: If creating these wrappers ends up showing as a performance hotspot/causing issues for the GC
-                        // we should look into seeing if we can somehow cache the wrapped object
+                        if (capability == cacheInfo.lastRawCapability) {
+                            return cacheInfo.lastWrapped;
+                        }
                         IStrictEnergyHandler wrapped = energyCompat.wrapAsStrictEnergyHandler(capability);
                         if (wrapped != null) {
+                            cacheInfo.lastRawCapability = capability;
+                            cacheInfo.lastWrapped = wrapped;
                             return wrapped;
                         }
                     }

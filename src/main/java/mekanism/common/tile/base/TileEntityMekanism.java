@@ -234,6 +234,8 @@ public abstract class TileEntityMekanism extends CapabilityTileEntity implements
     @Nullable
     protected final ChemicalHandlerManager chemicalHandlerManager;
     private float radiationScale;
+    //Start true so the scale is computed on the first tick after load
+    private boolean radiationScaleDirty = true;
     //End variables IMekanismChemicalHandler
 
     //Variables for handling IMekanismFluidHandler
@@ -1297,11 +1299,23 @@ public abstract class TileEntityMekanism extends CapabilityTileEntity implements
         return canHandleChemicals();
     }
 
+    @Override
+    protected void setChanged(boolean updateComparator) {
+        super.setChanged(updateComparator);
+        //All content changes funnel through here (onContentsChanged and markForSave); flag the radiation
+        // scale for recompute instead of rescanning the chemical tanks every tick
+        radiationScaleDirty = true;
+    }
+
     /**
      * @apiNote Only call on server.
      */
     private boolean updateRadiationScale() {
-        if (shouldDumpRadiation()) {
+        //The dirty flag covers every content change that funnels through setChanged; the once-per-second
+        // fallback covers tanks owned elsewhere (e.g. entangloporter frequency buffers) that don't mark
+        // this tile changed when their contents change
+        if (shouldDumpRadiation() && (radiationScaleDirty || ticker % SharedConstants.TICKS_PER_SECOND == 0)) {
+            radiationScaleDirty = false;
             float scale = ITileRadioactive.calculateRadiationScale(getChemicalTanks(null));
             if (Math.abs(scale - radiationScale) > 0.05F) {
                 radiationScale = scale;

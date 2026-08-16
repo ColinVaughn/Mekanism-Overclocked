@@ -27,6 +27,7 @@ import mekanism.common.registries.MekanismDamageTypes;
 import mekanism.common.tags.MekanismTags;
 import mekanism.common.tile.multiblock.TileEntitySPSCasing;
 import mekanism.common.tile.multiblock.TileEntitySPSPort;
+import mekanism.common.content.network.distribution.ChemicalHandlerTarget;
 import mekanism.common.util.ChemicalUtil;
 import mekanism.common.util.MekanismUtils;
 import mekanism.common.util.NBTUtils;
@@ -62,6 +63,8 @@ public class SPSMultiblockData extends MultiblockData implements IValveHandler {
 
     public final SyncableCoilData coilData = new SyncableCoilData();
     private final List<CapabilityOutputTarget<IChemicalHandler>> chemicalOutputTargets = new ArrayList<>();
+    //Reused across the per-tick antimatter emits to avoid allocating a target (and its lists) each emit; cleared before each use.
+    private final ChemicalHandlerTarget chemicalEmitTarget = new ChemicalHandlerTarget(6);
 
     @ContainerSync
     public double progress;
@@ -76,6 +79,8 @@ public class SPSMultiblockData extends MultiblockData implements IValveHandler {
 
     public boolean couldOperate;
     private AABB deathZone, advancementArea;
+    //Cached sound anchor positions; bounds only change on formation so these are computed once in onCreated
+    private BlockPos soundAnchorMin, soundAnchorMax;
 
     public SPSMultiblockData(TileEntitySPSCasing tile) {
         super(tile);
@@ -90,6 +95,8 @@ public class SPSMultiblockData extends MultiblockData implements IValveHandler {
         super.onCreated(world);
         deathZone = AABB.encapsulatingFullBlocks(getMinPos().offset(1, 1, 1), getMaxPos().offset(-1, -1, -1));
         advancementArea = deathZone.inflate(15);
+        soundAnchorMin = getMinPos().offset(3, 0, 0);
+        soundAnchorMax = getMaxPos().offset(-3, 0, 0);
     }
 
     private long getMaxInputGas() {
@@ -131,7 +138,7 @@ public class SPSMultiblockData extends MultiblockData implements IValveHandler {
             needsPacket = true;
         }
         if (!chemicalOutputTargets.isEmpty() && !outputTank.isEmpty()) {
-            ChemicalUtil.emit(getActiveOutputs(chemicalOutputTargets), outputTank);
+            ChemicalUtil.emit(getActiveOutputs(chemicalOutputTargets), outputTank, outputTank.getCapacity(), chemicalEmitTarget);
         }
         lastReceivedEnergy = receivedEnergy;
         receivedEnergy = 0L;
@@ -246,6 +253,7 @@ public class SPSMultiblockData extends MultiblockData implements IValveHandler {
 
     public void addCoil(BlockPos portPos, Direction side) {
         coilData.coilMap.put(portPos, new CoilData(portPos, side));
+        coilData.structureDirty = true;
     }
 
     public void supplyCoilEnergy(TileEntitySPSPort tile, long energy) {
@@ -274,8 +282,12 @@ public class SPSMultiblockData extends MultiblockData implements IValveHandler {
     }
 
     public boolean handlesSound(TileEntitySPSCasing tile) {
-        return tile.getBlockPos().equals(getMinPos().offset(3, 0, 0)) ||
-               tile.getBlockPos().equals(getMaxPos().offset(-3, 0, 0));
+        if (soundAnchorMin == null) {
+            //Fallback in case the anchors haven't been computed yet (bounds not assigned before onCreated)
+            return tile.getBlockPos().equals(getMinPos().offset(3, 0, 0)) ||
+                   tile.getBlockPos().equals(getMaxPos().offset(-3, 0, 0));
+        }
+        return tile.getBlockPos().equals(soundAnchorMin) || tile.getBlockPos().equals(soundAnchorMax);
     }
 
     //Computer related methods
@@ -288,18 +300,21 @@ public class SPSMultiblockData extends MultiblockData implements IValveHandler {
     public static class SyncableCoilData {
 
         public final Map<BlockPos, CoilData> coilMap = new Object2ObjectOpenHashMap<>();
-        public int prevHash;
+        private boolean structureDirty;
 
         private boolean tick() {
+            //Track level changes directly instead of hashing the whole coil map every tick;
+            // structureDirty covers coils being added on formation
+            boolean changed = structureDirty;
+            structureDirty = false;
             for (CoilData data : coilMap.values()) {
-                data.prevLevel = data.laserLevel;
+                if (data.prevLevel != data.laserLevel) {
+                    data.prevLevel = data.laserLevel;
+                    changed = true;
+                }
                 data.laserLevel = 0;
             }
-
-            int newHash = coilMap.hashCode();
-            boolean ret = newHash != prevHash;
-            prevHash = newHash;
-            return ret;
+            return changed;
         }
 
         public void write(CompoundTag tags) {

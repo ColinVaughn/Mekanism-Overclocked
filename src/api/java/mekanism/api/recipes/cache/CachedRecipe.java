@@ -14,6 +14,7 @@ import java.util.function.LongSupplier;
 import mekanism.api.Action;
 import mekanism.api.AutomationType;
 import mekanism.api.annotations.NothingNullByDefault;
+import org.jetbrains.annotations.Nullable;
 import mekanism.api.energy.IEnergyContainer;
 import mekanism.api.functions.ConstantPredicates;
 import mekanism.api.math.MathUtils;
@@ -34,6 +35,11 @@ public abstract class CachedRecipe<RECIPE extends MekanismRecipe<?>> {
      * Set of all the errors from when this {@link CachedRecipe} last calculated all the errors.
      */
     private Set<RecipeError> errors = Collections.emptySet();
+    /**
+     * Tracker reused across ticks by {@link #process()} to avoid allocating one per tick; reset before each use.
+     */
+    @Nullable
+    private OperationTracker reusableTracker;
     /**
      * Tracks whether recipe processing is currently paused due to errors.
      *
@@ -314,7 +320,14 @@ public abstract class CachedRecipe<RECIPE extends MekanismRecipe<?>> {
         int operations;
         if (canHolderFunction.getAsBoolean()) {
             setupVariableValues();
-            OperationTracker tracker = new OperationTracker(errors, recheckAllErrors.getAsBoolean(), baselineMaxOperations.getAsInt());
+            //Note: Reset replaces rather than clears the error set, as the previous set may have escaped via
+            // updateErrors
+            OperationTracker tracker = reusableTracker;
+            if (tracker == null) {
+                tracker = reusableTracker = new OperationTracker(errors, recheckAllErrors.getAsBoolean(), baselineMaxOperations.getAsInt());
+            } else {
+                tracker.reset(errors, recheckAllErrors.getAsBoolean(), baselineMaxOperations.getAsInt());
+            }
             calculateOperationsThisTick(tracker);
             if (tracker.shouldContinueChecking()) {
                 postProcessOperations.accept(tracker);
@@ -486,8 +499,10 @@ public abstract class CachedRecipe<RECIPE extends MekanismRecipe<?>> {
 
         /**
          * Set of all the errors from when the {@link CachedRecipe} last calculated the complete set of errors.
+         *
+         * @implNote Not final as trackers are reused across ticks by the owning {@link CachedRecipe} and re-bound in {@link #reset(Set, boolean, int)}.
          */
-        private final Set<RecipeError> lastErrors;
+        private Set<RecipeError> lastErrors;
         /**
          * Set of errors that the {@link CachedRecipe} has run into so far while calculating how many operations it can perform at once.
          */
@@ -521,6 +536,22 @@ public abstract class CachedRecipe<RECIPE extends MekanismRecipe<?>> {
             this.checkAll = checkAll;
             this.currentMax = startingMax;
             this.maxForEnergy = currentMax;
+        }
+
+        /**
+         * Resets this tracker so the owning {@link CachedRecipe} can reuse it on a new tick instead of allocating one per tick.
+         *
+         * @implNote The error set is replaced rather than cleared: the previous set may have been handed to the recipe holder via
+         * {@link CachedRecipe#updateErrors(Set)} and must not be mutated after escaping. Consumers receiving this tracker (e.g. via
+         * {@code postProcessOperations}) must not retain it beyond the call they receive it in.
+         */
+        private void reset(Set<RecipeError> lastErrors, boolean checkAll, int startingMax) {
+            this.lastErrors = lastErrors;
+            this.checkAll = checkAll;
+            this.currentMax = startingMax;
+            this.maxForEnergy = startingMax;
+            this.errors = Collections.emptySet();
+            this.checkedErrors = true;
         }
 
         /**

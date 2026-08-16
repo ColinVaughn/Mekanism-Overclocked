@@ -15,6 +15,7 @@ import mekanism.common.integration.energy.BlockEnergyCapabilityCache;
 import mekanism.common.inventory.container.sync.ISyncableData;
 import mekanism.common.inventory.container.sync.SyncableLong;
 import mekanism.common.tile.base.TileEntityMekanism;
+import mekanism.common.content.network.distribution.EnergyAcceptorTarget;
 import mekanism.common.util.CableUtils;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -31,6 +32,8 @@ public abstract class TileEntityGenerator extends TileEntityMekanism {
 
     @Nullable
     private List<BlockEnergyCapabilityCache> outputCaches;
+    //Reused across the per-tick energy emits to avoid allocating a target (and its lists) each emit; cleared before each use.
+    private final EnergyAcceptorTarget energyEmitTarget = new EnergyAcceptorTarget(2);
     /**
      * Output per tick this generator can transfer.
      */
@@ -71,7 +74,7 @@ public abstract class TileEntityGenerator extends TileEntityMekanism {
                     outputCaches.add(BlockEnergyCapabilityCache.create((ServerLevel) level, worldPosition.relative(side), side.getOpposite()));
                 }
             }
-            CableUtils.emit(outputCaches, energyContainer, getMaxOutput());
+            CableUtils.emit(outputCaches, energyContainer, getMaxOutput(), energyEmitTarget);
         }
         return sendUpdatePacket;
     }

@@ -8,6 +8,8 @@ import mekanism.api.Action;
 import mekanism.api.AutomationType;
 import mekanism.api.MekanismAPITags;
 import mekanism.api.chemical.ChemicalStack;
+import mekanism.api.chemical.IChemicalHandler;
+import mekanism.common.capabilities.Capabilities;
 import mekanism.api.energy.IEnergyContainer;
 import mekanism.api.functions.FloatSupplier;
 import mekanism.api.gear.IModule;
@@ -110,14 +112,18 @@ public class CommonPlayerTickHandler {
                 JetpackMode primaryMode = jetpackItem.getJetpackMode(primaryJetpack);
                 JetpackMode mode = IJetpackItem.getPlayerJetpackMode(player, primaryMode, p -> Mekanism.keyMap.has(p.getUUID(), KeySync.ASCEND));
                 if (mode != JetpackMode.DISABLED) {
-                    double jetpackThrust = jetpackItem.getJetpackThrust(primaryJetpack);
+                    //Note: The active and primary jetpack are the same stack unless a curio jetpack is covering for an
+                    // empty chest piece, so the second resolution only happens in that case
+                    IChemicalHandler primaryHandler = Capabilities.CHEMICAL.getCapability(primaryJetpack);
+                    double jetpackThrust = jetpackItem.getJetpackThrust(primaryJetpack, primaryHandler);
                     if (IJetpackItem.handleJetpackMotion(player, mode, jetpackThrust, p -> Mekanism.keyMap.has(p.getUUID(), KeySync.ASCEND))) {
                         player.resetFallDistance();
                         if (player instanceof ServerPlayer serverPlayer) {
                             serverPlayer.connection.aboveGroundTickCount = 0;
                         }
                     }
-                    ((IJetpackItem) jetpack.getItem()).useJetpackFuel(jetpack);
+                    IChemicalHandler fuelHandler = jetpack == primaryJetpack ? primaryHandler : Capabilities.CHEMICAL.getCapability(jetpack);
+                    ((IJetpackItem) jetpack.getItem()).useJetpackFuel(jetpack, fuelHandler);
                     if (player.level().getGameTime() % MekanismUtils.TICKS_PER_HALF_SECOND == 0) {
                         player.gameEvent(MekanismGameEvents.JETPACK_BURN);
                     }
@@ -129,10 +135,13 @@ public class CommonPlayerTickHandler {
         if (isScubaMaskOn(player, chest)) {
             ItemScubaTank tank = (ItemScubaTank) chest.getItem();
             final int max = player.getMaxAirSupply();
-            tank.useChemical(chest, 1);
-            ChemicalStack received = tank.useChemical(chest, max - player.getAirSupply());
-            if (!received.isEmpty()) {
-                player.setAirSupply(player.getAirSupply() + (int) received.getAmount());
+            //Merge the idle burn (1 mB) and the air refill into a single extraction so the chemical handler is
+            // only resolved once per tick; everything drawn beyond the idle burn is credited to the air supply,
+            // which matches the previous two-call behavior for every fill level
+            ChemicalStack drawn = tank.useChemical(chest, 1L + (max - player.getAirSupply()));
+            long received = Math.max(0, drawn.getAmount() - 1);
+            if (received > 0) {
+                player.setAirSupply(player.getAirSupply() + (int) received);
             }
             if (player.getAirSupply() == max) {
                 for (MobEffectInstance effect : player.getActiveEffects()) {

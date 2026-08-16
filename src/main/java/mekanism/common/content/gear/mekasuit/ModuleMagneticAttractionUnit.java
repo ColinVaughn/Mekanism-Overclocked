@@ -42,7 +42,9 @@ public record ModuleMagneticAttractionUnit(Range range) implements ICustomModule
 
     @Override
     public void tickServer(IModule<ModuleMagneticAttractionUnit> module, IModuleContainer moduleContainer, ItemStack stack, Player player) {
-        if (range != Range.OFF) {
+        //Run the entity query every other tick [THROTTLE]: pull motion persists between applications and item
+        // entities have a pickup delay, so the halved cadence is not noticeable
+        if (range != Range.OFF && player.tickCount % 2 == 0) {
             float size = 4 + range.getRange();
             long usage = MathUtils.ceilToLong(MekanismConfig.gear.mekaSuitEnergyUsageItemAttraction.get() * range.getRange());
             boolean free = usage == 0L || player.isCreative();

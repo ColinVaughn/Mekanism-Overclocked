@@ -20,6 +20,7 @@ import mekanism.common.CommonPlayerTickHandler;
 import mekanism.common.Mekanism;
 import mekanism.common.base.KeySync;
 import mekanism.common.base.holiday.HolidayManager;
+import mekanism.common.capabilities.Capabilities;
 import mekanism.common.config.MekanismConfig;
 import mekanism.common.content.gear.mekasuit.ModuleVisionEnhancementUnit;
 import mekanism.common.item.gear.ItemHDPEElytra;
@@ -215,7 +216,8 @@ public class ClientTickHandler {
                 JetpackMode primaryMode = ((IJetpackItem) primaryJetpack.getItem()).getJetpackMode(primaryJetpack);
                 JetpackMode mode = IJetpackItem.getPlayerJetpackMode(minecraft.player, primaryMode, p -> p.input.jumping);
                 MekanismClient.updateKey(minecraft.player.input.jumping, KeySync.ASCEND);
-                double jetpackThrust = ((IJetpackItem) primaryJetpack.getItem()).getJetpackThrust(primaryJetpack);
+                //Resolve the chemical handler once rather than letting the thrust lookup resolve it again
+                double jetpackThrust = ((IJetpackItem) primaryJetpack.getItem()).getJetpackThrust(primaryJetpack, Capabilities.CHEMICAL.getCapability(primaryJetpack));
                 if (jetpackInUse && IJetpackItem.handleJetpackMotion(minecraft.player, mode, jetpackThrust, p -> p.input.jumping)) {
                     minecraft.player.resetFallDistance();
                 }

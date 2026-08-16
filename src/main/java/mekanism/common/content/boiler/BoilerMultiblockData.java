@@ -36,10 +36,12 @@ import mekanism.common.lib.multiblock.Structure;
 import mekanism.common.registries.MekanismChemicals;
 import mekanism.common.tile.multiblock.TileEntityBoilerCasing;
 import mekanism.common.tile.multiblock.TileEntityBoilerValve;
+import mekanism.common.content.network.distribution.ChemicalHandlerTarget;
 import mekanism.common.util.ChemicalUtil;
 import mekanism.common.util.HeatUtils;
 import mekanism.common.util.MekanismUtils;
 import mekanism.common.util.NBTUtils;
+import mekanism.common.tile.multiblock.TileEntitySuperheatingElement;
 import mekanism.common.util.WorldUtils;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.HolderLookup;
@@ -66,6 +68,8 @@ public class BoilerMultiblockData extends MultiblockData implements IValveHandle
     private static final double CASING_INVERSE_CONDUCTION_COEFFICIENT = 1;
 
     private final List<AdvancedCapabilityOutputTarget<IChemicalHandler, BoilerValveMode>> chemicalOutputTargets = new ArrayList<>();
+    //Reused across the per-tick steam/coolant emits to avoid allocating a target (and its lists) each emit; cleared before each use.
+    private final ChemicalHandlerTarget chemicalEmitTarget = new ChemicalHandlerTarget(6);
     private final List<IChemicalTank> inputTanks;
     private final List<IChemicalTank> outputSteamTanks;
     private final List<IChemicalTank> outputCoolantTanks;
@@ -171,7 +175,16 @@ public class BoilerMultiblockData extends MultiblockData implements IValveHandle
     @Override
     public boolean tick(Level world) {
         boolean needsPacket = super.tick(world);
-        hotMap.put(inventoryID, getTotalTemperature() >= HeatUtils.BASE_BOIL_TEMP - 0.01);
+        boolean hot = getTotalTemperature() >= HeatUtils.BASE_BOIL_TEMP - 0.01;
+        if (hotMap.put(inventoryID, hot) != hot) {
+            //The hot state flipped (crossing the boil temperature is rare); push it to the superheating elements,
+            // which no longer tick and poll the map themselves
+            for (BlockPos pos : internalLocations) {
+                if (WorldUtils.getTileEntity(world, pos) instanceof TileEntitySuperheatingElement element) {
+                    element.setActive(hot);
+                }
+            }
+        }
         // external heat dissipation
         lastEnvironmentLoss = simulateEnvironment();
         // update temperature
@@ -215,22 +228,25 @@ public class BoilerMultiblockData extends MultiblockData implements IValveHandle
         }
         if (!chemicalOutputTargets.isEmpty()) {
             if (!steamTank.isEmpty()) {
-                ChemicalUtil.emit(getActiveOutputs(chemicalOutputTargets, BoilerValveMode.OUTPUT_STEAM), steamTank);
+                ChemicalUtil.emit(getActiveOutputs(chemicalOutputTargets, BoilerValveMode.OUTPUT_STEAM), steamTank, steamTank.getCapacity(), chemicalEmitTarget);
             }
             if (!cooledCoolantTank.isEmpty()) {
-                ChemicalUtil.emit(getActiveOutputs(chemicalOutputTargets, BoilerValveMode.OUTPUT_COOLANT), cooledCoolantTank);
+                ChemicalUtil.emit(getActiveOutputs(chemicalOutputTargets, BoilerValveMode.OUTPUT_COOLANT), cooledCoolantTank, cooledCoolantTank.getCapacity(),
+                      chemicalEmitTarget);
             }
         }
+        boolean scalesChanged = false;
         float waterScale = MekanismUtils.getScale(prevWaterScale, waterTank);
         if (MekanismUtils.scaleChanged(waterScale, prevWaterScale)) {
-            needsPacket = true;
+            scalesChanged = true;
             prevWaterScale = waterScale;
         }
         float steamScale = MekanismUtils.getScale(prevSteamScale, steamTank);
         if (MekanismUtils.scaleChanged(steamScale, prevSteamScale)) {
-            needsPacket = true;
+            scalesChanged = true;
             prevSteamScale = steamScale;
         }
+        needsPacket |= throttleScaleSync(world, scalesChanged);
         return needsPacket;
     }
 

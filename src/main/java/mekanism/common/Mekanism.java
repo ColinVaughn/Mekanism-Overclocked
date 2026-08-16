@@ -419,15 +419,25 @@ public class Mekanism {
     }
 
     private void onChemicalTransferred(ChemicalTransferEvent event) {
-        UUID networkID = event.network.getUUID();
-        PacketUtils.log("Sending type '{}' update message for chemical network with id {}", event.transferType.getRegisteredName(), networkID);
-        PacketUtils.sendToAllTracking(event.network, new PacketNetworkScale(event.network), new PacketChemicalNetworkContents(networkID, event.transferType));
+        if (event.typeChanged) {
+            UUID networkID = event.network.getUUID();
+            PacketUtils.log("Sending type '{}' update message for chemical network with id {}", event.transferType.getRegisteredName(), networkID);
+            PacketUtils.sendToAllTracking(event.network, new PacketNetworkScale(event.network), new PacketChemicalNetworkContents(networkID, event.transferType));
+        } else {
+            //Only the scale moved; don't resend the unchanged contents
+            PacketUtils.sendToAllTracking(event.network, new PacketNetworkScale(event.network));
+        }
     }
 
     private void onLiquidTransferred(FluidTransferEvent event) {
-        UUID networkID = event.network.getUUID();
-        PacketUtils.log("Sending type '{}' update message for fluid network with id {}", event.fluidType.getFluidHolder().getRegisteredName(), networkID);
-        PacketUtils.sendToAllTracking(event.network, new PacketNetworkScale(event.network), new PacketFluidNetworkContents(networkID, event.fluidType));
+        if (event.typeChanged) {
+            UUID networkID = event.network.getUUID();
+            PacketUtils.log("Sending type '{}' update message for fluid network with id {}", event.fluidType.getFluidHolder().getRegisteredName(), networkID);
+            PacketUtils.sendToAllTracking(event.network, new PacketNetworkScale(event.network), new PacketFluidNetworkContents(networkID, event.fluidType));
+        } else {
+            //Only the scale moved; don't resend the unchanged contents
+            PacketUtils.sendToAllTracking(event.network, new PacketNetworkScale(event.network));
+        }
     }
 
     private void onModifyItemAttributes(ItemAttributeModifierEvent event) {

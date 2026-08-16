@@ -21,7 +21,6 @@ import mekanism.common.content.network.distribution.ChemicalHandlerTarget;
 import mekanism.common.content.network.distribution.ChemicalTransmitterSaveTarget;
 import mekanism.common.content.network.transmitter.PressurizedTube;
 import mekanism.common.lib.transmitter.DynamicBufferedNetwork;
-import mekanism.common.util.ChemicalUtil;
 import mekanism.common.util.EmitUtils;
 import mekanism.common.util.MekanismUtils;
 import net.minecraft.core.Direction;
@@ -39,6 +38,8 @@ public class ChemicalNetwork extends DynamicBufferedNetwork<IChemicalHandler, Ch
     public final IChemicalTank chemicalTank;
     private final List<IChemicalTank> chemicalTanks;
     public Holder<Chemical> lastChemical = MekanismAPI.EMPTY_CHEMICAL_HOLDER;
+    //Set when the buffered chemical TYPE changes (not mere scale movement); gates the contents packet
+    private boolean typeDirty;
     private long prevTransferAmount;
     //Reused across ticks to avoid allocating a new Target (and its backing lists) every tick we emit
     @Nullable
@@ -175,10 +176,13 @@ public class ChemicalNetwork extends DynamicBufferedNetwork<IChemicalHandler, Ch
         } else {
             target.reset();
         }
+        long amount = stack.getAmount();
         for (Map<Direction, IChemicalHandler> acceptors : acceptorValues) {
             for (IChemicalHandler handler : acceptors.values()) {
-                if (ChemicalUtil.canInsert(handler, stack)) {
-                    target.addHandler(handler);
+                long remainder = handler.insertChemical(stack, Action.SIMULATE).getAmount();
+                if (remainder < amount) {
+                    //Seed the target with the pre-simulated needed amount so the emit pass doesn't simulate this handler a second time
+                    target.addHandler(handler, amount - remainder);
                 }
             }
         }
@@ -190,8 +194,9 @@ public class ChemicalNetwork extends DynamicBufferedNetwork<IChemicalHandler, Ch
     public void onUpdate() {
         super.onUpdate();
         if (needsUpdate) {
-            NeoForge.EVENT_BUS.post(new ChemicalTransferEvent(this, lastChemical));
+            NeoForge.EVENT_BUS.post(new ChemicalTransferEvent(this, lastChemical, typeDirty));
             needsUpdate = false;
+            typeDirty = false;
         }
         if (chemicalTank.isEmpty()) {
             prevTransferAmount = 0;
@@ -199,6 +204,15 @@ public class ChemicalNetwork extends DynamicBufferedNetwork<IChemicalHandler, Ch
             prevTransferAmount = tickEmit(chemicalTank.getStack());
             MekanismUtils.logMismatchedStackSize(chemicalTank.shrinkStack(prevTransferAmount, Action.EXECUTE), prevTransferAmount);
         }
+    }
+
+    /**
+     * Read-only view of the network's buffer for hot per-tick paths; the returned stack must NOT be mutated or retained. Use {@code getBuffer()} when a defensive copy is
+     * required.
+     */
+    @NotNull
+    public ChemicalStack getBufferView() {
+        return chemicalTank.getStack();
     }
 
     @Override
@@ -266,6 +280,7 @@ public class ChemicalNetwork extends DynamicBufferedNetwork<IChemicalHandler, Ch
                 lastChemical = chemicalTank.getTypeHolder();
             }
             needsUpdate = true;
+            typeDirty = true;
         }
     }
 
@@ -289,10 +304,15 @@ public class ChemicalNetwork extends DynamicBufferedNetwork<IChemicalHandler, Ch
     public static class ChemicalTransferEvent extends TransferEvent<ChemicalNetwork> {
 
         public final Holder<Chemical> transferType;
+        /**
+         * Whether the buffered chemical type actually changed; when false only the scale moved and the contents packet can be skipped.
+         */
+        public final boolean typeChanged;
 
-        public ChemicalTransferEvent(ChemicalNetwork network, Holder<Chemical> type) {
+        public ChemicalTransferEvent(ChemicalNetwork network, Holder<Chemical> type, boolean typeChanged) {
             super(network);
             transferType = type;
+            this.typeChanged = typeChanged;
         }
     }
 }

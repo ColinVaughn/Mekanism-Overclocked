@@ -332,11 +332,22 @@ public class ItemMekaSuitArmor extends ItemSpecialArmor implements IModuleContai
 
     @Override
     public boolean canUseJetpack(ItemStack stack) {
+        return canUseJetpack(stack, Capabilities.CHEMICAL.getCapability(stack));
+    }
+
+    @Override
+    public boolean canUseJetpack(ItemStack stack, @Nullable IChemicalHandler handler) {
         if (type == ArmorItem.Type.CHESTPLATE) {
             if (isModuleEnabled(stack, MekanismModules.JETPACK_UNIT)) {
-                return ChemicalUtil.hasChemicalOfType(stack, MekanismChemicals.HYDROGEN.get());
+                return ChemicalUtil.hasChemicalOfType(handler, MekanismChemicals.HYDROGEN.get());
             }
-            return getModules(stack).stream().anyMatch(module -> module.isEnabled() && module.getUntypedData().isExclusive(ExclusiveFlag.OVERRIDE_JUMP.getMask()));
+            //Plain loop: this runs every player tick via getActiveJetpack, so avoid the stream + lambda allocation
+            for (IModule<?> module : getModules(stack)) {
+                if (module.isEnabled() && module.getUntypedData().isExclusive(ExclusiveFlag.OVERRIDE_JUMP.getMask())) {
+                    return true;
+                }
+            }
+            return false;
         }
         return false;
     }
@@ -352,6 +363,11 @@ public class ItemMekaSuitArmor extends ItemSpecialArmor implements IModuleContai
 
     @Override
     public double getJetpackThrust(ItemStack stack) {
+        return getJetpackThrust(stack, Capabilities.CHEMICAL.getCapability(stack));
+    }
+
+    @Override
+    public double getJetpackThrust(ItemStack stack, @Nullable IChemicalHandler handler) {
         IModule<ModuleJetpackUnit> module = getEnabledModule(stack, MekanismModules.JETPACK_UNIT);
         if (module != null) {
             float thrustMultiplier = module.getCustomInstance().getThrustMultiplier();
@@ -359,7 +375,7 @@ public class ItemMekaSuitArmor extends ItemSpecialArmor implements IModuleContai
             //Note: We verified we have at least one mB of gas before we get to the point of getting the thrust,
             // so we only need to do extra validation if we need more than a single mB of hydrogen
             if (neededGas > 1) {
-                ChemicalStack containedGas = StorageUtils.getContainedChemical(stack, MekanismChemicals.HYDROGEN);
+                ChemicalStack containedGas = handler == null ? ChemicalStack.EMPTY : StorageUtils.getContainedChemical(handler, MekanismChemicals.HYDROGEN);
                 if (neededGas > containedGas.getAmount()) {
                     //If we don't have enough gas stored to go at the set thrust, scale down the thrust
                     // to be whatever gas we have remaining
@@ -373,13 +389,15 @@ public class ItemMekaSuitArmor extends ItemSpecialArmor implements IModuleContai
 
     @Override
     public void useJetpackFuel(ItemStack stack) {
+        useJetpackFuel(stack, Capabilities.CHEMICAL.getCapability(stack));
+    }
+
+    @Override
+    public void useJetpackFuel(ItemStack stack, @Nullable IChemicalHandler gasHandlerItem) {
         IModule<ModuleJetpackUnit> module = getEnabledModule(stack, MekanismModules.JETPACK_UNIT);
-        if (module != null) {
-            IChemicalHandler gasHandlerItem = Capabilities.CHEMICAL.getCapability(stack);
-            if (gasHandlerItem != null) {
-                int amount = Mth.ceil(module.getCustomInstance().getThrustMultiplier());
-                gasHandlerItem.extractChemical(MekanismChemicals.HYDROGEN.asStack(amount), Action.EXECUTE);
-            }
+        if (module != null && gasHandlerItem != null) {
+            int amount = Mth.ceil(module.getCustomInstance().getThrustMultiplier());
+            gasHandlerItem.extractChemical(MekanismChemicals.HYDROGEN.asStack(amount), Action.EXECUTE);
         }
     }
 

@@ -14,6 +14,7 @@ import mekanism.api.text.ILangEntry;
 import mekanism.common.Mekanism;
 import mekanism.common.MekanismLang;
 import mekanism.common.integration.curios.CuriosIntegration;
+import mekanism.common.integration.curios.CuriosPresenceCache;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.codec.ByteBufCodecs;
 import net.minecraft.network.codec.StreamCodec;
@@ -114,11 +115,16 @@ public interface IFreeRunnerItem {
         return getFreeRunners(entity, stack -> stack.getItem() instanceof IFreeRunnerItem);
     }
 
+    /**
+     * Throttled gate for the per-tick curios fallback below: entities without any free-runner curio only get scanned once per second.
+     */
+    CuriosPresenceCache FREE_RUNNER_CURIO_PRESENCE = new CuriosPresenceCache(stack -> stack.getItem() instanceof IFreeRunnerItem);
+
     private static ItemStack getFreeRunners(LivingEntity entity, Predicate<ItemStack> matcher) {
         ItemStack feet = entity.getItemBySlot(EquipmentSlot.FEET);
         if (matcher.test(feet)) {
             return feet;
-        } else if (Mekanism.hooks.curios.isLoaded()) {
+        } else if (Mekanism.hooks.curios.isLoaded() && FREE_RUNNER_CURIO_PRESENCE.mayHave(entity)) {
             return CuriosIntegration.findFirstCurio(entity, matcher);
         }
         return ItemStack.EMPTY;

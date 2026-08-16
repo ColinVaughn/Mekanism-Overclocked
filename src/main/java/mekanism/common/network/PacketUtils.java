@@ -181,9 +181,10 @@ public class PacketUtils {
         // it will allow us to have it hopefully work a bit more accurately and more cleanly?
         // and that way we can do a check that the player is tracking one of the chunks maybe instead of doing the weird radius check
         PlayerList playerList = ServerLifecycleHooks.getCurrentServer().getPlayerList();
-        Packet<?> packet = makeClientboundPacket(packets);
         //Ignore height for partial Cubic chunks support as range comparison gets used ignoring player height normally anyway
         int radius = playerList.getViewDistance() * 16;
+        //Lazily built so no serialization happens when no player is in range (empty server, or nobody in this dimension)
+        Packet<?> packet = null;
         for (ServerPlayer player : playerList.getPlayers()) {
             if (range.dimension() == player.level().dimension()) {
                 //TODO - 1.20.4: Should this use proper position instead of the block position (if we switch to tracked chunks then this becomes irrelevant)
@@ -193,6 +194,9 @@ public class PacketUtils {
                 //playerX/Z + radius is the max, so to stay in line with how it was before, it has an extra + 1 added to it
                 if (playerX + radius + 1.99999 > range.xMin() && range.xMax() + 0.99999 > playerX - radius &&
                     playerZ + radius + 1.99999 > range.zMin() && range.zMax() + 0.99999 > playerZ - radius) {
+                    if (packet == null) {
+                        packet = makeClientboundPacket(packets);
+                    }
                     player.connection.send(packet);
                 }
             }

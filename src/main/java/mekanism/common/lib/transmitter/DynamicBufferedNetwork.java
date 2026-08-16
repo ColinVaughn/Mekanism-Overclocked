@@ -25,8 +25,16 @@ public abstract class DynamicBufferedNetwork<ACCEPTOR, NETWORK extends DynamicBu
     protected boolean needsUpdate;
     private boolean forceScaleUpdate;
     private long lastSaveShareWriteTime;
-    private long lastMarkDirtyTime;
+    //Sticky: once the spanned chunks have been marked unsaved there is no point re-marking them every tick the
+    // buffer changes; cleared when a save actually consumes the share data (validateSaveShares)
+    private boolean chunksMarkedDirty;
     public float currentScale;
+    //Note: The scale ramps by 0.02/tick while transferring, so syncing every change is a packet per tick. Sync when
+    // the delta since the last synced value reaches 0.05, on bound snaps, or at most every 10 ticks while still
+    // moving; a pending flag flushes the exact final value once the scale settles.
+    private float lastSyncedScale;
+    private long lastScaleSyncTick;
+    private boolean scaleSyncPending;
 
     protected DynamicBufferedNetwork(UUID networkID) {
         super(networkID);
@@ -40,8 +48,23 @@ public abstract class DynamicBufferedNetwork<ACCEPTOR, NETWORK extends DynamicBu
         float scale = computeContentScale();
         if (scale != currentScale) {
             currentScale = scale;
-            needsUpdate = true;
+            long time = world == null ? 0 : world.getGameTime();
+            if (scale == 0F || scale == 1F || Math.abs(scale - lastSyncedScale) >= 0.05F || time - lastScaleSyncTick >= 10) {
+                flagScaleSync(scale, time);
+            } else {
+                scaleSyncPending = true;
+            }
+        } else if (scaleSyncPending) {
+            //The scale stopped changing with an unsynced residual value; flush it so clients settle on the exact value
+            flagScaleSync(currentScale, world == null ? 0 : world.getGameTime());
         }
+    }
+
+    private void flagScaleSync(float scale, long time) {
+        lastSyncedScale = scale;
+        lastScaleSyncTick = time;
+        scaleSyncPending = false;
+        needsUpdate = true;
     }
 
     @Override
@@ -71,6 +94,9 @@ public abstract class DynamicBufferedNetwork<ACCEPTOR, NETWORK extends DynamicBu
             forceScaleUpdate();
         }
         needsUpdate = true;
+        //Structure changed and a packet is already flagged; keep the scale throttle bookkeeping in step
+        lastSyncedScale = currentScale;
+        scaleSyncPending = false;
         //Flush the cached packet range. Eventually we may want to improve how it is cached some
         packetRange = null;
     }
@@ -165,11 +191,13 @@ public abstract class DynamicBufferedNetwork<ACCEPTOR, NETWORK extends DynamicBu
             lastSaveShareWriteTime = world.getGameTime();
             updateSaveShares(triggerTransmitter);
         }
+        //A save is consuming the share data now; allow the chunks to be re-marked on the next content change
+        chunksMarkedDirty = false;
     }
 
     public void markDirty() {
-        if (world != null && !world.isClientSide && world.getGameTime() != lastMarkDirtyTime) {
-            lastMarkDirtyTime = world.getGameTime();
+        if (!chunksMarkedDirty && world != null && !world.isClientSide) {
+            chunksMarkedDirty = true;
             for (LongIterator iterator = chunks.iterator(); iterator.hasNext(); ) {
                 long chunk = iterator.nextLong();
                 WorldUtils.markChunkDirty(world, ChunkPos.getX(chunk), ChunkPos.getZ(chunk));

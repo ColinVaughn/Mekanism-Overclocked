@@ -85,7 +85,7 @@ public class PressurizedTube extends BufferedTransmitter<IChemicalHandler, Chemi
             if (connectedAcceptor != null) {
                 //Note: We recheck the buffer each time in case we ended up accepting chemical somewhere
                 // and our buffer changed and is no longer empty
-                ChemicalStack bufferWithFallback = getBufferWithFallback();
+                ChemicalStack bufferWithFallback = getBufferWithFallbackView();
                 pullFromAcceptor(connectedAcceptor, bufferWithFallback, bufferWithFallback.isEmpty());
             }
         }
@@ -243,7 +243,7 @@ public class PressurizedTube extends BufferedTransmitter<IChemicalHandler, Chemi
 
     @Override
     public boolean noBufferOrFallback() {
-        return getBufferWithFallback().isEmpty();
+        return getBufferWithFallbackView().isEmpty();
     }
 
     @NotNull
@@ -253,6 +253,20 @@ public class PressurizedTube extends BufferedTransmitter<IChemicalHandler, Chemi
         //If we don't have a buffer try falling back to the network's buffer
         if (buffer.isEmpty() && hasTransmitterNetwork()) {
             return getTransmitterNetwork().getBuffer();
+        }
+        return buffer;
+    }
+
+    /**
+     * Read-only variant of {@link #getBufferWithFallback()} for hot per-tick paths (it skips the network buffer copy); the returned stack must not be mutated or
+     * retained.
+     */
+    @NotNull
+    private ChemicalStack getBufferWithFallbackView() {
+        ChemicalStack buffer = getShare();
+        //If we don't have a buffer try falling back to the network's buffer
+        if (buffer.isEmpty() && hasTransmitterNetwork()) {
+            return getTransmitterNetwork().getBufferView();
         }
         return buffer;
     }

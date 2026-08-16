@@ -19,6 +19,7 @@ import mekanism.api.security.SecurityMode;
 import mekanism.common.Mekanism;
 import mekanism.common.attachments.FrequencyAware;
 import mekanism.common.inventory.container.MekanismContainer;
+import mekanism.common.content.qio.QIOFrequency;
 import mekanism.common.inventory.container.sync.SyncableFrequency;
 import mekanism.common.inventory.container.sync.list.SyncableFrequencyList;
 import mekanism.common.lib.CustomObjectToObjectArrayMap;
@@ -436,6 +437,12 @@ public class TileComponentFrequency implements ITileComponent {
     private void trackFrequencyForMainContainer(MekanismContainer container, FrequencyData data, FrequencyType<?> key) {
         if (data.needsContainerSync) {
             container.track(SyncableFrequency.create((FrequencyType<Frequency>) key, () -> data.selectedFrequency, data::setFrequency));
+            if (key == FrequencyType.QIO) {
+                //QIO is the only frequency carrying values that change every tick under automation. Syncing them as
+                // part of the frequency blob would reserialize the whole blob every tick, so they get their own
+                // properties. Registered here so that any GUI syncing a QIO frequency also syncs its counters.
+                QIOFrequency.addCountTrackers(container, () -> (QIOFrequency) data.selectedFrequency);
+            }
         }
         if (data.needsListCache) {
             track(container, key);

@@ -119,8 +119,10 @@ public class EnergyNetwork extends DynamicBufferedNetwork<IStrictEnergyHandler, 
         }
         for (Map<Direction, IStrictEnergyHandler> acceptors : acceptorValues) {
             for (IStrictEnergyHandler acceptor : acceptors.values()) {
-                if (acceptor.insertEnergy(energyToSend, Action.SIMULATE) < energyToSend) {
-                    target.addHandler(acceptor);
+                long remainder = acceptor.insertEnergy(energyToSend, Action.SIMULATE);
+                if (remainder < energyToSend) {
+                    //Seed the target with the pre-simulated needed amount so the emit pass doesn't simulate this acceptor a second time
+                    target.addHandler(acceptor, energyToSend - remainder);
                 }
             }
         }
@@ -146,6 +148,13 @@ public class EnergyNetwork extends DynamicBufferedNetwork<IStrictEnergyHandler, 
             prevTransferAmount = tickEmit(energyContainer.getEnergy());
             energyContainer.extract(prevTransferAmount, Action.EXECUTE, AutomationType.INTERNAL);
         }
+    }
+
+    /**
+     * Primitive variant of {@code getBuffer()} to avoid boxing on hot paths.
+     */
+    public long getBufferAsLong() {
+        return energyContainer.getEnergy();
     }
 
     @Override

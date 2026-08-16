@@ -81,6 +81,10 @@ public class PortableQIODashboardContainer extends QIOItemViewerContainer {
             containerTracker.addContainerTrackers(this, stack);
         }
         track(SyncableFrequency.create(FrequencyType.QIO, this::getFrequency, f -> freq = f));
+        //The stored counts are not part of the frequency's sync hash (they change every tick under automation), so they
+        //ride along as their own properties. This container does not go through TileComponentFrequency, so it has to
+        //register them itself - the stored/capacity readouts and the recipe viewer's crafting transfer both read them.
+        QIOFrequency.addCountTrackers(this, this::getFrequency);
     }
 
     @Override

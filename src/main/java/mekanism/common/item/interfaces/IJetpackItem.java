@@ -7,6 +7,7 @@ import java.util.function.IntFunction;
 import java.util.function.Predicate;
 import mekanism.api.IIncrementalEnum;
 import mekanism.api.annotations.NothingNullByDefault;
+import mekanism.api.chemical.IChemicalHandler;
 import mekanism.api.gear.config.IHasModeIcon;
 import mekanism.api.text.EnumColor;
 import mekanism.api.text.IHasTextComponent.IHasEnumNameTextComponent;
@@ -15,6 +16,7 @@ import mekanism.common.CommonPlayerTickHandler;
 import mekanism.common.Mekanism;
 import mekanism.common.MekanismLang;
 import mekanism.common.integration.curios.CuriosIntegration;
+import mekanism.common.integration.curios.CuriosPresenceCache;
 import mekanism.common.util.MekanismUtils;
 import mekanism.common.util.MekanismUtils.ResourceType;
 import net.minecraft.network.chat.Component;
@@ -29,6 +31,7 @@ import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.phys.Vec3;
 import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
 
 public interface IJetpackItem {
 
@@ -39,6 +42,33 @@ public interface IJetpackItem {
     double getJetpackThrust(ItemStack stack);
 
     void useJetpackFuel(ItemStack stack);
+
+    /**
+     * Variant of {@link #canUseJetpack(ItemStack)} that uses an already-resolved chemical handler for the stack instead of resolving the capability again.
+     *
+     * @param handler the stack's chemical handler, or {@code null} if the stack exposes none
+     */
+    default boolean canUseJetpack(ItemStack stack, @Nullable IChemicalHandler handler) {
+        return canUseJetpack(stack);
+    }
+
+    /**
+     * Variant of {@link #getJetpackThrust(ItemStack)} that uses an already-resolved chemical handler for the stack instead of resolving the capability again.
+     *
+     * @param handler the stack's chemical handler, or {@code null} if the stack exposes none
+     */
+    default double getJetpackThrust(ItemStack stack, @Nullable IChemicalHandler handler) {
+        return getJetpackThrust(stack);
+    }
+
+    /**
+     * Variant of {@link #useJetpackFuel(ItemStack)} that uses an already-resolved chemical handler for the stack instead of resolving the capability again.
+     *
+     * @param handler the stack's chemical handler, or {@code null} if the stack exposes none
+     */
+    default void useJetpackFuel(ItemStack stack, @Nullable IChemicalHandler handler) {
+        useJetpackFuel(stack);
+    }
 
     @NothingNullByDefault
     enum JetpackMode implements IIncrementalEnum<JetpackMode>, IHasModeIcon, StringRepresentable, IHasEnumNameTextComponent {
@@ -125,11 +155,16 @@ public interface IJetpackItem {
         return getJetpack(entity, stack -> stack.getItem() instanceof IJetpackItem);
     }
 
+    /**
+     * Throttled gate for the per-tick curios fallback below: entities without any jetpack curio only get scanned once per second.
+     */
+    CuriosPresenceCache JETPACK_CURIO_PRESENCE = new CuriosPresenceCache(stack -> stack.getItem() instanceof IJetpackItem);
+
     private static ItemStack getJetpack(LivingEntity entity, Predicate<ItemStack> matcher) {
         ItemStack chest = entity.getItemBySlot(EquipmentSlot.CHEST);
         if (matcher.test(chest)) {
             return chest;
-        } else if (Mekanism.hooks.curios.isLoaded()) {
+        } else if (Mekanism.hooks.curios.isLoaded() && JETPACK_CURIO_PRESENCE.mayHave(entity)) {
             return CuriosIntegration.findFirstCurio(entity, matcher);
         }
         return ItemStack.EMPTY;

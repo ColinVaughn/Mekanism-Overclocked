@@ -72,8 +72,19 @@ public final class FluidUtils {
     }
 
     public static void emit(Collection<BlockCapabilityCache<IFluidHandler, @Nullable Direction>> targets, IExtendedFluidTank tank, int maxOutput) {
+        emit(targets, tank, maxOutput, null);
+    }
+
+    /**
+     * Variant of {@link #emit(Collection, IExtendedFluidTank, int)} that reuses the given {@link FluidHandlerTarget} (reset before use) instead of allocating one,
+     * letting a caller avoid per-tick allocations.
+     *
+     * @apiNote The reusable target must not be shared across threads or retained between calls.
+     */
+    public static void emit(Collection<BlockCapabilityCache<IFluidHandler, @Nullable Direction>> targets, IExtendedFluidTank tank, int maxOutput,
+          @Nullable FluidHandlerTarget reusableTarget) {
         if (!tank.isEmpty() && maxOutput > 0 && !targets.isEmpty()) {
-            tank.extract(emit(targets, FluidStack.EMPTY, tank, maxOutput), Action.EXECUTE, AutomationType.INTERNAL);
+            tank.extract(emit(targets, FluidStack.EMPTY, tank, maxOutput, reusableTarget), Action.EXECUTE, AutomationType.INTERNAL);
         }
     }
 
@@ -86,11 +97,22 @@ public final class FluidUtils {
      * @return the amount of fluid emitted
      */
     public static int emit(Collection<BlockCapabilityCache<IFluidHandler, @Nullable Direction>> targets, @NotNull FluidStack stack) {
-        return emit(targets, stack, null, Integer.MAX_VALUE);
+        return emit(targets, stack, null, Integer.MAX_VALUE, null);
+    }
+
+    /**
+     * Variant of {@link #emit(Collection, FluidStack)} that reuses the given {@link FluidHandlerTarget} (reset before use) instead of allocating one, letting a caller
+     * avoid per-tick allocations.
+     *
+     * @apiNote The reusable target must not be shared across threads or retained between calls.
+     */
+    public static int emit(Collection<BlockCapabilityCache<IFluidHandler, @Nullable Direction>> targets, @NotNull FluidStack stack,
+          @Nullable FluidHandlerTarget reusableTarget) {
+        return emit(targets, stack, null, Integer.MAX_VALUE, reusableTarget);
     }
 
     private static int emit(Collection<BlockCapabilityCache<IFluidHandler, @Nullable Direction>> targets, @NotNull FluidStack stack, IExtendedFluidTank tank,
-          int maxOutput) {
+          int maxOutput, @Nullable FluidHandlerTarget reusableTarget) {
         if (stack.isEmpty() && tank == null) {
             //Something went wrong in calling this method
             return 0;
@@ -115,11 +137,25 @@ public final class FluidUtils {
                     // whether it is safe to modify the passed in stack
                     toSend = stack.copy();
                 }
-                if (canFill(handler, toSend)) {
+                //Note: One probe copy for the whole emit rather than one per acceptor. IFluidHandler does not promise
+                // that fill() leaves the passed stack untouched, so verify the probe after each use and rebuild it if
+                // a handler mutated it.
+                int filled = handler.fill(toSend, FluidAction.SIMULATE);
+                if (filled > 0) {
                     if (target == null) {
-                        target = new FluidHandlerTarget(targets.size());
+                        if (reusableTarget == null) {
+                            target = new FluidHandlerTarget(targets.size());
+                        } else {
+                            //Reuse the caller-provided target (cleared first) instead of allocating one.
+                            reusableTarget.reset();
+                            target = reusableTarget;
+                        }
                     }
-                    target.addHandler(handler);
+                    //Seed with the simulated amount so the distribution pass doesn't simulate this acceptor again
+                    target.addHandler(handler, filled);
+                }
+                if (toSend.getAmount() != stack.getAmount() || !FluidStack.isSameFluidSameComponents(toSend, stack)) {
+                    toSend = stack.copy();
                 }
             }
         }

@@ -392,8 +392,9 @@ public class MekanismTileEntityTypes {
           .mekBuilder(MekanismBlocks.STRUCTURAL_GLASS, TileEntityStructuralGlass::new)
           .withSimple(Capabilities.CONFIGURABLE)
           .build();
+    //Note: Superheating elements deliberately have no server ticker: the boiler pushes the hot state to them on
+    // transitions instead of each element polling it every tick
     public static final TileEntityTypeRegistryObject<TileEntitySuperheatingElement> SUPERHEATING_ELEMENT = TILE_ENTITY_TYPES.mekBuilder(MekanismBlocks.SUPERHEATING_ELEMENT, TileEntitySuperheatingElement::new)
-          .serverTicker(TileEntityMekanism::tickServer)
           .build();
     public static final TileEntityTypeRegistryObject<TileEntityTeleporter> TELEPORTER = TILE_ENTITY_TYPES.mekBuilder(MekanismBlocks.TELEPORTER, TileEntityTeleporter::new)
           .serverTicker(TileEntityMekanism::tickServer)

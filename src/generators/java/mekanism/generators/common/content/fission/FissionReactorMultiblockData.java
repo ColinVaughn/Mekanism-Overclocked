@@ -230,14 +230,16 @@ public class FissionReactorMultiblockData extends MultiblockData implements IVal
         }
         float fuelScale = MekanismUtils.getScale(prevFuelScale, fuelTank);
         float steamScale = MekanismUtils.getScale(prevHeatedCoolantScale, heatedCoolantTank), wasteScale = MekanismUtils.getScale(prevWasteScale, wasteTank);
+        boolean scalesChanged = false;
         if (MekanismUtils.scaleChanged(coolantScale, prevCoolantScale) || MekanismUtils.scaleChanged(fuelScale, prevFuelScale) ||
             MekanismUtils.scaleChanged(steamScale, prevHeatedCoolantScale) || MekanismUtils.scaleChanged(wasteScale, prevWasteScale)) {
-            needsPacket = true;
+            scalesChanged = true;
             prevCoolantScale = coolantScale;
             prevFuelScale = fuelScale;
             prevHeatedCoolantScale = steamScale;
             prevWasteScale = wasteScale;
         }
+        needsPacket |= throttleScaleSync(world, scalesChanged);
         return needsPacket;
     }
 

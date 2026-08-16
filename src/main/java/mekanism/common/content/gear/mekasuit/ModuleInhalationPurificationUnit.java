@@ -1,5 +1,7 @@
 package mekanism.common.content.gear.mekasuit;
 
+import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
 import mekanism.api.MekanismAPITags;
 import mekanism.api.annotations.ParametersAreNotNullByDefault;
@@ -35,13 +37,15 @@ public record ModuleInhalationPurificationUnit(boolean beneficialEffects, boolea
     public void tickClient(IModule<ModuleInhalationPurificationUnit> module, IModuleContainer moduleContainer, ItemStack stack, Player player) {
         //Messy rough estimate version of tickServer so that the timer actually properly updates
         if (!player.isSpectator()) {
+            List<MobEffectInstance> effects = gatherHandledEffects(player);
+            if (effects == null) {
+                //Nothing to handle, skip resolving energy
+                return;
+            }
             long usage = MekanismConfig.gear.mekaSuitEnergyUsagePotionTick.get();
             boolean free = usage == 0L || player.isCreative();
             long energy = free ? 0L : module.getContainerEnergy(stack);
             if (free || energy >= usage) {
-                //Gather all the active effects that we can handle, so that we have them in their own list and
-                // don't run into any issues related to CMEs
-                List<MobEffectInstance> effects = player.getActiveEffects().stream().filter(this::canHandle).toList();
                 for (MobEffectInstance effect : effects) {
                     if (free) {
                         speedupEffect(player, effect);
@@ -60,13 +64,15 @@ public record ModuleInhalationPurificationUnit(boolean beneficialEffects, boolea
 
     @Override
     public void tickServer(IModule<ModuleInhalationPurificationUnit> module, IModuleContainer moduleContainer, ItemStack stack, Player player) {
+        List<MobEffectInstance> effects = gatherHandledEffects(player);
+        if (effects == null) {
+            //Nothing to handle, skip resolving the energy container
+            return;
+        }
         long usage = MekanismConfig.gear.mekaSuitEnergyUsagePotionTick.get();
         boolean free = usage == 0L || player.isCreative();
         IEnergyContainer energyContainer = free ? null : module.getEnergyContainer(stack);
         if (free || (energyContainer != null && energyContainer.getEnergy() >= usage)) {
-            //Gather all the active effects that we can handle, so that we have them in their own list and
-            // don't run into any issues related to CMEs
-            List<MobEffectInstance> effects = player.getActiveEffects().stream().filter(this::canHandle).toList();
             for (MobEffectInstance effect : effects) {
                 if (free) {
                     speedupEffect(player, effect);
@@ -82,6 +88,30 @@ public record ModuleInhalationPurificationUnit(boolean beneficialEffects, boolea
                 }
             }
         }
+    }
+
+    /**
+     * Gathers the active effects we can handle into their own list (so that speeding them up doesn't run into CMEs),
+     * without allocating anything in the common case of no (matching) effects.
+     *
+     * @return the handled effects, or {@code null} if there are none.
+     */
+    @Nullable
+    private List<MobEffectInstance> gatherHandledEffects(Player player) {
+        Collection<MobEffectInstance> activeEffects = player.getActiveEffects();
+        if (activeEffects.isEmpty()) {
+            return null;
+        }
+        List<MobEffectInstance> effects = null;
+        for (MobEffectInstance effect : activeEffects) {
+            if (canHandle(effect)) {
+                if (effects == null) {
+                    effects = new ArrayList<>();
+                }
+                effects.add(effect);
+            }
+        }
+        return effects;
     }
 
     @Nullable

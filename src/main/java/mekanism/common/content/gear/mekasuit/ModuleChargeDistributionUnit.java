@@ -1,5 +1,7 @@
 package mekanism.common.content.gear.mekasuit;
 
+import java.util.Map;
+import java.util.WeakHashMap;
 import mekanism.api.Action;
 import mekanism.api.AutomationType;
 import mekanism.api.annotations.ParametersAreNotNullByDefault;
@@ -28,6 +30,12 @@ public record ModuleChargeDistributionUnit(boolean chargeSuit, boolean chargeInv
     public static final ResourceLocation CHARGE_SUIT = Mekanism.rl("charge_suit");
     public static final ResourceLocation CHARGE_INVENTORY = Mekanism.rl("charge_inventory");
 
+    //Backoff for the inventory scan, mapping a player to the next tickCount they may be scanned on. A full pass that
+    // moves nothing costs ~40 capability resolutions, so skip the next 9 passes after one; charging resumes at most
+    // 0.5s after an item needs power. Server thread only, with weak keys so players unload.
+    //Note: Static because module instances are immutable records
+    private static final Map<Player, Integer> IDLE_INVENTORY_BACKOFF = new WeakHashMap<>();
+
     public ModuleChargeDistributionUnit(IModule<ModuleChargeDistributionUnit> module) {
         this(module.getBooleanConfigOrFalse(CHARGE_SUIT), module.getBooleanConfigOrFalse(CHARGE_INVENTORY));
     }
@@ -48,27 +56,45 @@ public record ModuleChargeDistributionUnit(boolean chargeSuit, boolean chargeInv
     }
 
     private void chargeSuit(Player player) {
-        EnergySaveTarget<DelegateSaveHandler> saveTarget = new EnergySaveTarget<>(4);
+        //Resolve the containers first and check the cheap steady states before building any distribution machinery
+        IEnergyContainer[] containers = new IEnergyContainer[4];
+        int count = 0;
+        long stored = 0;
+        boolean anyNeeds = false;
         for (ItemStack stack : player.getArmorSlots()) {
             IEnergyContainer energyContainer = StorageUtils.getEnergyContainer(stack, 0);
             if (energyContainer != null) {
-                saveTarget.addHandler(new DelegateSaveHandler(energyContainer));
+                containers[count++] = energyContainer;
+                stored += energyContainer.getEnergy();
+                if (!anyNeeds && energyContainer.getNeeded() > 0) {
+                    anyNeeds = true;
+                }
             }
         }
-        if (saveTarget.getHandlerCount() > 1) {
-            //If we only have one handler we can skip charging as it will all just go back into the chest piece
-            long stored = saveTarget.getStored();
+        //If we only have one handler we can skip charging as it will all just go back into the chest piece;
+        // likewise when nothing is stored or every piece is already full, distribution cannot change anything
+        if (count > 1 && stored > 0 && anyNeeds) {
+            EnergySaveTarget<DelegateSaveHandler> saveTarget = new EnergySaveTarget<>(count);
+            for (int i = 0; i < count; i++) {
+                saveTarget.addHandler(new DelegateSaveHandler(containers[i]));
+            }
             EmitUtils.sendToAcceptors(saveTarget, stored, EnergyNetwork.ENERGY);
             saveTarget.save();
         }
     }
 
     private void chargeInventory(IEnergyContainer energyContainer, Player player) {
-        //Only try to charge up to how much energy we actually have stored
-        long toCharge = Math.min(MekanismConfig.gear.mekaSuitInventoryChargeRate.get(), energyContainer.getEnergy());
-        if (toCharge == 0L) {
+        Integer nextScan = IDLE_INVENTORY_BACKOFF.get(player);
+        if (nextScan != null && player.tickCount < nextScan) {
+            //A recent full pass moved nothing; skip until the backoff expires
             return;
         }
+        //Only try to charge up to how much energy we actually have stored
+        long available = Math.min(MekanismConfig.gear.mekaSuitInventoryChargeRate.get(), energyContainer.getEnergy());
+        if (available == 0L) {
+            return;
+        }
+        long toCharge = available;
         // first try to charge mainhand/offhand item
         ItemStack mainHand = player.getMainHandItem();
         ItemStack offHand = player.getOffhandItem();
@@ -93,6 +119,10 @@ public record ModuleChargeDistributionUnit(boolean chargeSuit, boolean chargeInv
                         }
                     }
                 }
+            }
+            if (toCharge == available) {
+                //Nothing in the entire inventory accepted any energy [THROTTLE - retry in 10 ticks]
+                IDLE_INVENTORY_BACKOFF.put(player, player.tickCount + 10);
             }
         }
     }

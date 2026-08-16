@@ -174,9 +174,22 @@ public class TileEntitySolarNeutronActivator extends TileEntityRecipeMachine<Che
         return findFirstRecipe(inputHandler);
     }
 
+    //Note: Sun visibility is checked at least twice per tick (production rate recalculation and the cached recipe's
+    // canHolderFunction), so cache the heightmap lookup per game tick
+    private long lastSunCheckTick = Long.MIN_VALUE;
+    private boolean lastSunCheckResult;
+
     @ComputerMethod
     boolean canSeeSun() {
-        return WorldUtils.canSeeSun(level, worldPosition.above());
+        if (level == null) {
+            return WorldUtils.canSeeSun(null, worldPosition.above());
+        }
+        long time = level.getGameTime();
+        if (time != lastSunCheckTick) {
+            lastSunCheckTick = time;
+            lastSunCheckResult = WorldUtils.canSeeSun(level, worldPosition.above());
+        }
+        return lastSunCheckResult;
     }
 
     @Override

@@ -26,6 +26,7 @@ import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.TooltipFlag;
 import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
 
 public class ItemJetpack extends ItemChemicalArmor implements IItemHUDProvider, IJetpackItem, IAttachmentBasedModeItem<JetpackMode> {
 
@@ -54,6 +55,11 @@ public class ItemJetpack extends ItemChemicalArmor implements IItemHUDProvider, 
     }
 
     @Override
+    public boolean canUseJetpack(ItemStack stack, @Nullable IChemicalHandler handler) {
+        return hasChemical(handler);
+    }
+
+    @Override
     public DataComponentType<JetpackMode> getModeDataType() {
         return MekanismDataComponents.JETPACK_MODE.get();
     }
@@ -76,6 +82,11 @@ public class ItemJetpack extends ItemChemicalArmor implements IItemHUDProvider, 
     @Override
     public void useJetpackFuel(ItemStack stack) {
         useChemical(stack, 1);
+    }
+
+    @Override
+    public void useJetpackFuel(ItemStack stack, @Nullable IChemicalHandler handler) {
+        useChemical(handler, 1);
     }
 
     @Override

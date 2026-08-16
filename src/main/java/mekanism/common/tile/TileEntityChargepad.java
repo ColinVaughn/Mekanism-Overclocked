@@ -36,9 +36,13 @@ public class TileEntityChargepad extends TileEntityMekanism {
     private static final Predicate<LivingEntity> CHARGE_PREDICATE = entity -> !entity.isSpectator() && (entity instanceof Player || entity instanceof EntityRobit);
 
     private MachineEnergyContainer<TileEntityChargepad> energyContainer;
+    private final AABB chargeBounds;
 
     public TileEntityChargepad(BlockPos pos, BlockState state) {
         super(MekanismBlocks.CHARGEPAD, pos, state);
+        //Use 0.4 for y to catch entities that are partially standing on the back pane;
+        // position is fixed for the lifetime of the block entity so the box is computed once
+        chargeBounds = new AABB(pos.getX(), pos.getY(), pos.getZ(), pos.getX() + 1, pos.getY() + 0.4, pos.getZ() + 1);
     }
 
     @NotNull
@@ -54,9 +58,7 @@ public class TileEntityChargepad extends TileEntityMekanism {
         boolean sendUpdatePacket = super.onUpdateServer();
         boolean active = false;
         if (!energyContainer.isEmpty()) {
-            //Use 0.4 for y to catch entities that are partially standing on the back pane
-            List<LivingEntity> entities = level.getEntitiesOfClass(LivingEntity.class, new AABB(worldPosition.getX(), worldPosition.getY(), worldPosition.getZ(),
-                  worldPosition.getX() + 1, worldPosition.getY() + 0.4, worldPosition.getZ() + 1), CHARGE_PREDICATE);
+            List<LivingEntity> entities = level.getEntitiesOfClass(LivingEntity.class, chargeBounds, CHARGE_PREDICATE);
             for (LivingEntity entity : entities) {
                 if (energyContainer.isEmpty()) {
                     //If we run out of energy, stop checking the remaining entities

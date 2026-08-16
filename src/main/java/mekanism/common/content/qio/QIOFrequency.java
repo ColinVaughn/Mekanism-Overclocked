@@ -16,6 +16,7 @@ import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
@@ -40,6 +41,10 @@ import mekanism.common.content.qio.QIODriveData.QIODriveKey;
 import mekanism.common.inventory.container.QIOItemViewerContainer;
 import mekanism.common.lib.WildcardMatcher;
 import mekanism.common.lib.collection.BiMultimap;
+import mekanism.common.inventory.container.MekanismContainer;
+import mekanism.common.inventory.container.sync.ISyncableData;
+import mekanism.common.inventory.container.sync.SyncableInt;
+import mekanism.common.inventory.container.sync.SyncableLong;
 import mekanism.common.lib.frequency.Frequency;
 import mekanism.common.lib.frequency.FrequencyType;
 import mekanism.common.lib.frequency.IColorableFrequency;
@@ -473,16 +478,30 @@ public class QIOFrequency extends Frequency implements IColorableFrequency, IQIO
         return driveMap.values();
     }
 
+    //Counter for re-validating TRUSTED-mode viewers every 10 ticks instead of every tick
+    private int trustedViewerRecheckCounter;
+
     @Override
     public boolean tick(boolean tickingNormally) {
         boolean superDirty = super.tick(tickingNormally);
 
-        if (getSecurity() == SecurityMode.TRUSTED && !playersViewingItems.isEmpty()) {
-            //TODO - 1.20.4: Only perform every so often?
+        if (getSecurity() == SecurityMode.TRUSTED && !playersViewingItems.isEmpty() && ++trustedViewerRecheckCounter >= 10) {
+            //Revalidate trusted viewers every 10 ticks (revocation latency <=0.5s) and collect offenders into a lazily
+            // created list instead of defensively copying the whole viewer set every tick
+            trustedViewerRecheckCounter = 0;
             SecurityFrequency security = FrequencyType.SECURITY.getManager(null, SecurityMode.PUBLIC).getFrequency(getOwner());
             if (security != null) {
-                for (ServerPlayer player : new HashSet<>(playersViewingItems)) {
+                List<ServerPlayer> toKick = null;
+                for (ServerPlayer player : playersViewingItems) {
                     if (!ownerMatches(player.getUUID()) && !security.isTrusted(player.getUUID()) && player.containerMenu instanceof QIOItemViewerContainer) {
+                        if (toKick == null) {
+                            toKick = new ArrayList<>();
+                        }
+                        toKick.add(player);
+                    }
+                }
+                if (toKick != null) {
+                    for (ServerPlayer player : toKick) {
                         player.closeContainer();
                         closeItemViewer(player);
                     }
@@ -577,15 +596,77 @@ public class QIOFrequency extends Frequency implements IColorableFrequency, IQIO
         }
     }
 
+    /**
+     * @implNote Identity only. The stored counts change every tick under automation, so including them here would
+     * reserialize the entire frequency for every viewing player each tick; they are synced separately via
+     * {@link #addCountTrackers(MekanismContainer, Supplier)}.
+     */
     @Override
     public int getSyncHash() {
         int code = super.getSyncHash();
-        code = 31 * code + Long.hashCode(totalCount);
-        code = 31 * code + Long.hashCode(totalCountCapacity);
-        code = 31 * code + itemDataMap.size();
-        code = 31 * code + totalTypeCapacity;
         code = 31 * code + color.ordinal();
         return code;
+    }
+
+    /**
+     * Tracks the live QIO counters as standalone container properties so they can change every tick without dirtying
+     * the frequency itself. Register these anywhere the frequency is synced: they back the stored/capacity readouts
+     * and the recipe viewer's crafting transfer.
+     *
+     * @param frequency supplies the container's currently selected QIO frequency, which may be null
+     */
+    public static void addCountTrackers(MekanismContainer container, Supplier<@Nullable QIOFrequency> frequency) {
+        for (ISyncableData data : countTrackers(frequency)) {
+            container.track(data);
+        }
+    }
+
+    /**
+     * The properties {@link #addCountTrackers(MekanismContainer, Supplier)} registers, in order: stored count, count
+     * capacity, stored types, type capacity.
+     */
+    public static List<ISyncableData> countTrackers(Supplier<@Nullable QIOFrequency> frequency) {
+        //Note: The setters no-op when no frequency is selected; the frequency's own sync carries a full snapshot when
+        // one is picked, and these resync whenever they next change
+        return List.of(
+              SyncableLong.create(() -> {
+                  QIOFrequency freq = frequency.get();
+                  return freq == null ? 0L : freq.totalCount;
+              }, value -> {
+                  QIOFrequency freq = frequency.get();
+                  if (freq != null) {
+                      freq.totalCount = value;
+                  }
+              }),
+              SyncableLong.create(() -> {
+                  QIOFrequency freq = frequency.get();
+                  return freq == null ? 0L : freq.totalCountCapacity;
+              }, value -> {
+                  QIOFrequency freq = frequency.get();
+                  if (freq != null) {
+                      freq.totalCountCapacity = value;
+                  }
+              }),
+              SyncableInt.create(() -> {
+                  QIOFrequency freq = frequency.get();
+                  //Server side reads the live map; the client mirrors it into clientTypes
+                  return freq == null ? 0 : freq.getTotalItemTypes(false);
+              }, value -> {
+                  QIOFrequency freq = frequency.get();
+                  if (freq != null) {
+                      freq.clientTypes = value;
+                  }
+              }),
+              SyncableInt.create(() -> {
+                  QIOFrequency freq = frequency.get();
+                  return freq == null ? 0 : freq.totalTypeCapacity;
+              }, value -> {
+                  QIOFrequency freq = frequency.get();
+                  if (freq != null) {
+                      freq.totalTypeCapacity = value;
+                  }
+              })
+        );
     }
 
     public void addDrive(QIODriveKey key) {

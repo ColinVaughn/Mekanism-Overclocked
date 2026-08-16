@@ -340,7 +340,9 @@ public class EntityRobit extends PathfinderMob implements IRobit, IMekanismInven
         super.baseTick();
 
         if (!level().isClientSide) {
-            if (getDropPickup()) {
+            //Scan for drops every 5 ticks [THROTTLE]: vanilla hoppers pick up on an 8-tick cadence, so a
+            // quarter-second linger is not noticeable
+            if (getDropPickup() && tickCount % 5 == 0) {
                 collectItems();
             }
 

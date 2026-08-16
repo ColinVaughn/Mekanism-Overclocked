@@ -41,16 +41,9 @@ public record ModuleElectrolyticBreathingUnit(boolean fillHeld) implements ICust
         int productionRate = 0;
         //Check if the mask is underwater
         //Note: Being in water is checked first to ensure that if it is raining and the player is in water
-        // they get the full strength production
-        float eyeHeight = player.getEyeHeight();
-        Map<FluidType, FluidInDetails> fluidsIn = MekanismUtils.getFluidsIn(player, eyeHeight, (bb, data) -> {
-            //Grab the center of the BB as that is where the player is for purposes of what it renders it intersects with
-            double centerX = (bb.minX + bb.maxX) / 2;
-            double centerZ = (bb.minZ + bb.maxZ) / 2;
-            //For the y range check a range of where the mask's breathing unit is based on where the eyes are
-            return new AABB(centerX, Math.min(bb.minY + data - 0.27, bb.maxY), centerZ, centerX, Math.min(bb.minY + data - 0.14, bb.maxY), centerZ);
-        });
-        if (fluidsIn.entrySet().stream().anyMatch(entry -> entry.getKey() == NeoForgeMod.WATER_TYPE.value() && entry.getValue().getMaxHeight() >= 0.11)) {
+        // they get the full strength production. Vanilla already tracks whether the entity touches water at all
+        // (a strict superset of the mask band being submerged), so the precise scan only runs for wet players.
+        if (player.isInWater() && isMaskInWater(player)) {
             //If the position the bottom of the mask is almost entirely in water set the production rate to our max rate
             // if the mask is only partially in water treat it as not being in it enough to actually function
             productionRate = getMaxRate(module);
@@ -83,6 +76,24 @@ public record ModuleElectrolyticBreathingUnit(boolean fillHeld) implements ICust
             module.useEnergy(player, stack, MathUtils.multiplyClamped(usage, used));
             player.setAirSupply(player.getAirSupply() + oxygenUsed);
         }
+    }
+
+    /**
+     * Runs the precise scan of the mask's breathing-unit area; only call when the player is known to be touching water.
+     *
+     * @return whether the bottom of the mask is almost entirely in water.
+     */
+    private boolean isMaskInWater(Player player) {
+        float eyeHeight = player.getEyeHeight();
+        Map<FluidType, FluidInDetails> fluidsIn = MekanismUtils.getFluidsIn(player, eyeHeight, (bb, data) -> {
+            //Grab the center of the BB as that is where the player is for purposes of what it renders it intersects with
+            double centerX = (bb.minX + bb.maxX) / 2;
+            double centerZ = (bb.minZ + bb.maxZ) / 2;
+            //For the y range check a range of where the mask's breathing unit is based on where the eyes are
+            return new AABB(centerX, Math.min(bb.minY + data - 0.27, bb.maxY), centerZ, centerX, Math.min(bb.minY + data - 0.14, bb.maxY), centerZ);
+        });
+        FluidInDetails water = fluidsIn.get(NeoForgeMod.WATER_TYPE.value());
+        return water != null && water.getMaxHeight() >= 0.11;
     }
 
     /**

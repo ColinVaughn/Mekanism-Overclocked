@@ -46,6 +46,9 @@ public class SyncableFrequency<FREQUENCY extends Frequency> implements ISyncable
         if (lastKnownHashCode == valueHashCode) {
             return DirtyType.CLEAN;
         }
+        //Note: The sync hash covers identity only (name, owner, security, colour), which only changes on player
+        // interaction. High frequency values such as the QIO counters are synced as their own container properties
+        // instead, so this only serializes when a player-visible change needs to reach viewers.
         lastKnownHashCode = valueHashCode;
         return DirtyType.DIRTY;
     }
