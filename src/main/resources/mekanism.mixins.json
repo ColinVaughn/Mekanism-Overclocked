@@ -1,0 +1,12 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "mekanism.common.mixin.compat",
+  "compatibilityLevel": "JAVA_21",
+  "mixins": [
+    "MekanismMoreMachineRecyclerRecipeMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

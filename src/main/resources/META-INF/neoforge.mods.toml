@@ -13,6 +13,9 @@ license="MIT"
     logoFile="logo.png"
     description='''Mekanism: Overclocked is a fork of Mekanism, a Minecraft add-on featuring high-tech machinery that can be used to create powerful tools, armor, and weapons.'''
 
+[[mixins]]
+    config="mekanism.mixins.json"
+
 [[dependencies.mekanism]]
     modId="minecraft"
     type="required"
